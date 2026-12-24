@@ -1,0 +1,10 @@
+#!/bin/sh
+# Re-apply global bandwidth limits automatically when WAN / PPPoE reconnects
+
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+[ -x /usr/libexec/global-limit/core.sh ] || exit 0
+
+(
+	sleep 2
+	/usr/libexec/global-limit/core.sh hotplug "$ACTION" "$DEVICE"
+) >/dev/null 2>&1 &

@@ -1,0 +1,11 @@
+#!/bin/sh
+
+uci -q batch <<-EOF >/dev/null 2>&1
+	delete ucitrack.@global_limit[-1]
+	add ucitrack global_limit
+	set ucitrack.@global_limit[-1].init=global_limit
+	commit ucitrack
+EOF
+
+rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/ 2>/dev/null || true
+exit 0

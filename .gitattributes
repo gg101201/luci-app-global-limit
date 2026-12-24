@@ -1,0 +1,12 @@
+# Enforce LF line endings for OpenWrt shell/Lua/config files
+* text=auto eol=lf
+*.sh text eol=lf
+*.lua text eol=lf
+*.htm text eol=lf
+*.py text eol=lf
+Makefile text eol=lf
+root/etc/config/* text eol=lf
+root/etc/init.d/* text eol=lf
+root/etc/hotplug.d/iface/* text eol=lf
+root/etc/uci-defaults/* text eol=lf
+*.ipk binary

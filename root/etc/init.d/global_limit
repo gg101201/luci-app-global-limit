@@ -1,0 +1,22 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+
+CORE="/usr/libexec/global-limit/core.sh"
+
+start() {
+	"$CORE" start
+}
+
+stop() {
+	"$CORE" stop
+}
+
+restart() {
+	"$CORE" restart
+}
+
+reload() {
+	"$CORE" reload
+}

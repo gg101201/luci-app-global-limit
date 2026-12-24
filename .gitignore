@@ -1,0 +1,6 @@
+# Ignore built packages and temporary caches (publish .ipk via GitHub Releases)
+dist/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

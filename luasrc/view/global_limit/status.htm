@@ -1,0 +1,477 @@
+<style type="text/css">
+	.gl-status-box {
+		margin-bottom: 12px;
+		padding: 12px 16px;
+		border: 1px solid #d9d9d9;
+		border-radius: 4px;
+		background: #fafafa;
+	}
+	.gl-status-header {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px 10px;
+		margin-bottom: 10px;
+		font-weight: 600;
+	}
+	.gl-badge {
+		display: inline-block;
+		padding: 2px 8px;
+		border-radius: 3px;
+		color: #fff;
+		font-size: 12px;
+		font-weight: 600;
+	}
+	.gl-badge-on { background: #2e8b57; }
+	.gl-badge-off { background: #777; }
+	.gl-badge-err { background: #c0392b; }
+	.gl-badge-mode { background: #2563eb; }
+	.gl-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+		gap: 8px 16px;
+		font-size: 13px;
+	}
+	.gl-item-label {
+		color: #666;
+		font-size: 12px;
+	}
+	.gl-item-value {
+		font-weight: 600;
+		word-break: break-all;
+	}
+	.gl-warn {
+		margin-top: 10px;
+		padding: 8px 12px;
+		border-left: 3px solid #d97706;
+		background: #fffbeb;
+		color: #92400e;
+		font-size: 12px;
+		line-height: 1.5;
+	}
+	.gl-err {
+		margin-top: 10px;
+		padding: 8px 12px;
+		border-left: 3px solid #c0392b;
+		background: #fdf2f2;
+		color: #991b1b;
+		font-size: 12px;
+		line-height: 1.5;
+	}
+	.gl-ok {
+		margin-top: 10px;
+		padding: 8px 12px;
+		border-left: 3px solid #2e8b57;
+		background: #f0fdf4;
+		color: #166534;
+		font-size: 12px;
+		line-height: 1.5;
+	}
+	.gl-ip-panel {
+		margin-top: 12px;
+		padding-top: 10px;
+		border-top: 1px solid #e5e5e5;
+	}
+	.gl-ip-title {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: 8px;
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.gl-ip-sub {
+		font-size: 12px;
+		font-weight: normal;
+		color: #666;
+	}
+	.gl-ip-wrap {
+		overflow-x: auto;
+	}
+	.gl-ip-table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 12px;
+		background: #fff;
+		border: 1px solid #e5e5e5;
+	}
+	.gl-ip-table th,
+	.gl-ip-table td {
+		padding: 6px 8px;
+		text-align: left;
+		border-bottom: 1px solid #efefef;
+		white-space: nowrap;
+	}
+	.gl-ip-table th {
+		background: #f3f4f6;
+		color: #374151;
+		font-weight: 600;
+	}
+	.gl-ip-table tr:last-child td {
+		border-bottom: none;
+	}
+	.gl-speed-dl {
+		font-weight: 600;
+		color: #1d4ed8;
+	}
+	.gl-speed-cap {
+		color: #c2410c;
+	}
+	.gl-speed-ul {
+		color: #047857;
+	}
+	.gl-host {
+		color: #6b7280;
+		font-size: 11px;
+		margin-left: 4px;
+	}
+	.gl-empty {
+		color: #666;
+		font-size: 12px;
+		padding: 6px 0;
+	}
+</style>
+
+<div class="cbi-section gl-status-box">
+	<div class="gl-status-header">
+		<span>运行状态</span>
+		<span id="gl-badge" class="gl-badge gl-badge-off">检测中...</span>
+		<span id="gl-mode-badge" class="gl-badge gl-badge-mode" style="display:none;"></span>
+		<span id="gl-meta" style="font-weight: normal; font-size: 12px; color: #666;"></span>
+	</div>
+	<div class="gl-grid">
+		<div>
+			<div class="gl-item-label">生效接口 / IFB</div>
+			<div class="gl-item-value" id="gl-iface">-</div>
+		</div>
+		<div>
+			<div class="gl-item-label">生效网段 / 放行路由 IP</div>
+			<div class="gl-item-value" id="gl-subnet">-</div>
+		</div>
+		<div>
+			<div class="gl-item-label">下载上限</div>
+			<div class="gl-item-value" id="gl-dl-cfg">-</div>
+		</div>
+		<div>
+			<div class="gl-item-label">上传上限</div>
+			<div class="gl-item-value" id="gl-ul-cfg">-</div>
+		</div>
+		<div>
+			<div class="gl-item-label">下载总统计（流量 / 丢包 / 超限）</div>
+			<div class="gl-item-value" id="gl-dl-stat">-</div>
+		</div>
+		<div>
+			<div class="gl-item-label">上传总统计（流量 / 丢包 / 超限）</div>
+			<div class="gl-item-value" id="gl-ul-stat">-</div>
+		</div>
+	</div>
+	<div id="gl-alerts"></div>
+
+	<div id="gl-ip-panel" class="gl-ip-panel" style="display:none;">
+		<div class="gl-ip-title">
+			<span>实时各 IP 速度</span>
+			<span class="gl-ip-sub" id="gl-ip-sub">每 2 秒自动刷新 · 按实时下载速度排序</span>
+		</div>
+		<div class="gl-ip-wrap">
+			<table class="gl-ip-table">
+				<thead>
+					<tr>
+						<th>IP 地址 / 主机名</th>
+						<th>实时下载速度</th>
+						<th>实时上传速度</th>
+						<th>累计下载</th>
+						<th>累计上传</th>
+						<th>下载丢包 / 超限</th>
+					</tr>
+				</thead>
+				<tbody id="gl-ip-tbody">
+					<tr><td colspan="6" class="gl-empty">采样中...</td></tr>
+				</tbody>
+			</table>
+		</div>
+	</div>
+</div>
+
+<script type="text/javascript">//<![CDATA[
+(function() {
+	var prevTsMs = null;
+	var prevMap = {};
+
+	function fmtBytes(b) {
+		b = Number(b) || 0;
+		if (b < 1024) return b + ' B';
+		if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+		if (b < 1073741824) return (b / 1048576).toFixed(2) + ' MB';
+		return (b / 1073741824).toFixed(2) + ' GB';
+	}
+
+	function fmtSpeed(bps) {
+		if (bps === null || isNaN(bps) || bps < 0) return '采样中...';
+		var mbps = (bps * 8) / 1000000;
+		var rateStr;
+		if (bps < 1024) {
+			rateStr = Math.round(bps) + ' B/s';
+		} else if (bps < 1048576) {
+			rateStr = (bps / 1024).toFixed(1) + ' KB/s';
+		} else {
+			rateStr = (bps / 1048576).toFixed(2) + ' MB/s';
+		}
+		if (bps < 100) {
+			return rateStr;
+		}
+		return rateStr + '（' + mbps.toFixed(mbps >= 10 ? 1 : 2) + ' Mbps）';
+	}
+
+	function fmtRate(kbit) {
+		kbit = Number(kbit) || 0;
+		if (kbit <= 0) return '不限速';
+		var mbps = kbit / 1000;
+		var mbs = mbps / 8;
+		var mbpsStr = mbps.toFixed(kbit % 1000 === 0 ? 0 : 2);
+		var mbsStr = mbs >= 1 ? mbs.toFixed(2) + ' MB/s' : (mbs * 1024).toFixed(0) + ' KB/s';
+		return mbpsStr + ' Mbps（≈ ' + mbsStr + '）';
+	}
+
+	function setText(id, text) {
+		var el = document.getElementById(id);
+		if (el) el.textContent = text;
+	}
+
+	function addAlert(container, cls, text) {
+		var div = document.createElement('div');
+		div.className = cls;
+		div.textContent = text;
+		container.appendChild(div);
+	}
+
+	function clearEl(el) {
+		while (el.firstChild) el.removeChild(el.firstChild);
+	}
+
+	function renderIpTable(data) {
+		var panel = document.getElementById('gl-ip-panel');
+		var tbody = document.getElementById('gl-ip-tbody');
+		var sub = document.getElementById('gl-ip-sub');
+		if (!panel || !tbody) return;
+
+		if (!data.active || data.mode !== 'per_ip') {
+			panel.style.display = 'none';
+			prevTsMs = null;
+			prevMap = {};
+			return;
+		}
+
+		panel.style.display = 'block';
+		var list = Array.isArray(data.ip_stats) ? data.ip_stats : [];
+		var ts = Number(data.ts_ms) || Date.now();
+		var dtSec = (prevTsMs !== null && ts > prevTsMs) ? ((ts - prevTsMs) / 1000) : null;
+		var dlCapBps = ((Number(data.dl_kbit) || 0) * 1000) / 8;
+
+		var rows = [];
+		var nextMap = {};
+		for (var i = 0; i < list.length; i++) {
+			var item = list[i];
+			var dlB = Number(item.dl_bytes) || 0;
+			var ulB = Number(item.ul_bytes) || 0;
+			var prev = prevMap[item.ip];
+			var dlBps = null;
+			var ulBps = null;
+
+			if (dtSec && dtSec > 0.2 && prev) {
+				dlBps = dlB >= prev.dl_bytes ? (dlB - prev.dl_bytes) / dtSec : 0;
+				ulBps = ulB >= prev.ul_bytes ? (ulB - prev.ul_bytes) / dtSec : 0;
+			}
+
+			nextMap[item.ip] = { dl_bytes: dlB, ul_bytes: ulB };
+			rows.push({
+				ip: item.ip,
+				host: item.host || '',
+				dl_bps: dlBps,
+				ul_bps: ulBps,
+				dl_bytes: dlB,
+				ul_bytes: ulB,
+				dl_dropped: Number(item.dl_dropped) || 0,
+				dl_overlimits: Number(item.dl_overlimits) || 0
+			});
+		}
+
+		prevTsMs = ts;
+		prevMap = nextMap;
+
+		rows.sort(function(a, b) {
+			var sa = a.dl_bps === null ? -1 : a.dl_bps;
+			var sb = b.dl_bps === null ? -1 : b.dl_bps;
+			if (sb !== sa) return sb - sa;
+			return b.dl_bytes - a.dl_bytes;
+		});
+
+		if (sub) {
+			sub.textContent = '活跃 IP：' + rows.length + ' · 每 2 秒自动刷新 · 按实时下载速度排序';
+		}
+
+		clearEl(tbody);
+		if (rows.length === 0) {
+			var trEmpty = document.createElement('tr');
+			var tdEmpty = document.createElement('td');
+			tdEmpty.colSpan = 6;
+			tdEmpty.className = 'gl-empty';
+			tdEmpty.textContent = '暂未捕获到局域网 IP 的转发流量';
+			trEmpty.appendChild(tdEmpty);
+			tbody.appendChild(trEmpty);
+			return;
+		}
+
+		for (var j = 0; j < rows.length; j++) {
+			var r = rows[j];
+			var tr = document.createElement('tr');
+
+			var tdIp = document.createElement('td');
+			tdIp.textContent = r.ip;
+			if (r.host) {
+				var sp = document.createElement('span');
+				sp.className = 'gl-host';
+				sp.textContent = '(' + r.host + ')';
+				tdIp.appendChild(sp);
+			}
+			tr.appendChild(tdIp);
+
+			var tdDl = document.createElement('td');
+			tdDl.className = 'gl-speed-dl';
+			if (dlCapBps > 0 && r.dl_bps !== null && r.dl_bps >= dlCapBps * 0.9) {
+				tdDl.className += ' gl-speed-cap';
+			}
+			tdDl.textContent = fmtSpeed(r.dl_bps);
+			tr.appendChild(tdDl);
+
+			var tdUl = document.createElement('td');
+			tdUl.className = 'gl-speed-ul';
+			tdUl.textContent = fmtSpeed(r.ul_bps);
+			tr.appendChild(tdUl);
+
+			var tdDlB = document.createElement('td');
+			tdDlB.textContent = fmtBytes(r.dl_bytes);
+			tr.appendChild(tdDlB);
+
+			var tdUlB = document.createElement('td');
+			tdUlB.textContent = fmtBytes(r.ul_bytes);
+			tr.appendChild(tdUlB);
+
+			var tdStat = document.createElement('td');
+			tdStat.textContent = r.dl_dropped + ' / ' + r.dl_overlimits;
+			tr.appendChild(tdStat);
+
+			tbody.appendChild(tr);
+		}
+	}
+
+	function render(data) {
+		var badge = document.getElementById('gl-badge');
+		var modeBadge = document.getElementById('gl-mode-badge');
+		var meta = document.getElementById('gl-meta');
+		var alerts = document.getElementById('gl-alerts');
+		if (!badge || !alerts) return;
+
+		clearEl(alerts);
+
+		if (data.last_error) {
+			badge.className = 'gl-badge gl-badge-err';
+			badge.textContent = '应用失败';
+			addAlert(alerts, 'gl-err', '错误：' + data.last_error);
+		} else if (data.active) {
+			badge.className = 'gl-badge gl-badge-on';
+			badge.textContent = '运行中';
+		} else if (data.enabled && (Number(data.cfg_dl_mbps) || 0) <= 0 && (Number(data.cfg_ul_mbps) || 0) <= 0) {
+			badge.className = 'gl-badge gl-badge-off';
+			badge.textContent = '未限速';
+			addAlert(alerts, 'gl-warn', '已勾选启用，但下载与上传限速均为 0（不限速），未挂载限速规则。');
+		} else if (data.enabled) {
+			badge.className = 'gl-badge gl-badge-off';
+			badge.textContent = '未运行';
+			addAlert(alerts, 'gl-warn', '配置已启用但服务尚未挂载。请确认点击的是“保存并应用”，或在 SSH 执行 /etc/init.d/global_limit restart 查看结果。');
+		} else {
+			badge.className = 'gl-badge gl-badge-off';
+			badge.textContent = '未运行';
+		}
+
+		if (modeBadge) {
+			modeBadge.style.display = 'inline-block';
+			modeBadge.textContent = (data.mode === 'per_ip') ? '每 IP 独立限速' : '整机共享总限速';
+		}
+
+		if (data.mode === 'per_ip') {
+			meta.textContent = data.detected_lan ? ('（检测到 LAN：' + data.detected_lan + (data.detected_lan_ip ? ' / ' + data.detected_lan_ip : '') + '）') : '';
+			var sub = data.lan_cidr || '-';
+			if (data.router_ip) sub += '（已放行 ' + data.router_ip + '）';
+			setText('gl-subnet', sub);
+		} else {
+			meta.textContent = data.detected_wan ? ('（检测到默认 WAN：' + data.detected_wan + '）') : '';
+			setText('gl-subnet', '整机共享 WAN 带宽');
+		}
+
+		var ifaceText = data.iface || '-';
+		if (data.ifb) ifaceText += ' / ' + data.ifb;
+		setText('gl-iface', ifaceText);
+
+		var dlText = fmtRate(data.dl_kbit);
+		if (data.dl_kbit > 0 && data.qdisc_down) dlText += ' [' + data.qdisc_down + ']';
+		setText('gl-dl-cfg', dlText);
+
+		var ulText = fmtRate(data.ul_kbit);
+		if (data.ul_kbit > 0 && data.qdisc_up) ulText += ' [' + data.qdisc_up + ']';
+		setText('gl-ul-cfg', ulText);
+
+		if (data.active && data.dl_kbit > 0 && data.dl_stats) {
+			setText('gl-dl-stat',
+				fmtBytes(data.dl_stats.bytes) + ' / ' +
+				data.dl_stats.dropped + ' / ' +
+				data.dl_stats.overlimits);
+		} else {
+			setText('gl-dl-stat', '-');
+		}
+
+		if (data.active && data.ul_kbit > 0 && data.ul_stats) {
+			setText('gl-ul-stat',
+				fmtBytes(data.ul_stats.bytes) + ' / ' +
+				data.ul_stats.dropped + ' / ' +
+				data.ul_stats.overlimits);
+		} else {
+			setText('gl-ul-stat', '-');
+		}
+
+		var deps = data.deps || {};
+		if (!deps.has_tc) {
+			addAlert(alerts, 'gl-err', '缺少 tc 工具：请执行 opkg update && opkg install tc-tiny kmod-sched-core');
+		}
+		if (!deps.has_ifb) {
+			addAlert(alerts, 'gl-warn', '未检测到 IFB 模块：限速需要安装 kmod-ifb（执行 opkg install kmod-ifb）');
+		}
+		if (data.cfg_mode === 'global' && !deps.has_cake && data.cfg_qdisc === 'cake') {
+			addAlert(alerts, 'gl-warn', '当前选择了 CAKE 算法，但未检测到 kmod-sched-cake。请执行 opkg install kmod-sched-cake，或切换为“自动选择 / HTB”。');
+		}
+
+		if (data.active && data.mode === 'per_ip') {
+			addAlert(alerts, 'gl-ok', '当前模式按 IPv4 地址独立限速：网段内每台设备各自最高不超过上述速度（内网互访与管理后台不受影响）。');
+		}
+
+		var offload = data.offload || {};
+		if (offload.hnat_paused) {
+			addAlert(alerts, 'gl-ok', '已临时暂停 MTK HWNAT 以确保限速生效，停止限速后将自动恢复。');
+		} else if (offload.hnat_active) {
+			addAlert(alerts, 'gl-warn', '检测到 MTK 硬件 NAT (HWNAT) 处于开启状态：硬件转发流量会绕过 tc 限速。建议勾选下方“运行时自动暂停 MTK HWNAT”。');
+		}
+		if (offload.fw_hw_flow || offload.turbo_hw || offload.turbo_sfe) {
+			addAlert(alerts, 'gl-warn', '检测到防火墙硬件加速 / TurboACC（hw_flow 或 sfe_flow）已开启：如发现限速不生效，请先在防火墙或 TurboACC 中关闭对应加速。');
+		}
+
+		renderIpTable(data);
+	}
+
+	XHR.poll(2, '<%=luci.dispatcher.build_url("admin", "network", "global_limit", "status")%>', null,
+		function(x, data) {
+			if (data && typeof data === 'object') {
+				render(data);
+			}
+		}
+	);
+})();
+//]]></script>
