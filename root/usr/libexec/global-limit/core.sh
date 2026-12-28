@@ -26,7 +26,14 @@ log_err() {
 	printf '%s\n' "$*" > "$STATE_DIR/last_error"
 }
 
+log_hnat_warn() {
+	logger -t "$LOGGER_TAG" -p daemon.warning "$*" 2>/dev/null || true
+	mkdir -p "$STATE_DIR"
+	printf '%s\n' "$*" > "$STATE_DIR/hnat_warn"
+}
+
 acquire_lock() {
+	mkdir -p "${LOCK_DIR%/*}" 2>/dev/null || true
 	local i=0
 	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
 		if [ -f "$LOCK_DIR/pid" ]; then
@@ -70,11 +77,11 @@ valid_ipv4() {
 
 valid_cidr24() {
 	awk -v c="$1" 'BEGIN {
-		if (c !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/24$/) exit 1
-		sub(/\/24$/, "", c)
+		if (c !~ /^[0-9]+\.[0-9]+\.[0-9]+\.0\/24$/) exit 1
+		sub(/\.0\/24$/, "", c)
 		n = split(c, a, ".")
-		if (n != 4) exit 1
-		for (i = 1; i <= 4; i++) {
+		if (n != 3) exit 1
+		for (i = 1; i <= 3; i++) {
 			if (a[i] !~ /^[0-9]+$/ || a[i] < 0 || a[i] > 255) exit 1
 		}
 		exit 0
@@ -114,9 +121,33 @@ calc_burst_bytes() {
 	local kbit="$1"
 	awk -v k="$kbit" 'BEGIN {
 		b = int(k * 1.5)
-		if (b < 16384) b = 16384
+		if (b < 3200) b = 3200
 		if (b > 1572864) b = 1572864
 		print b
+	}'
+}
+
+calc_quantum_bytes() {
+	local kbit="$1"
+	awk -v k="$kbit" 'BEGIN {
+		q = int((k * 125) / 100)
+		if (q < 1514) q = 1514
+		if (q > 15000) q = 15000
+		print q
+	}'
+}
+
+apply_reserve_pct() {
+	local kbit="$1"
+	local pct="$2"
+	[ -z "$kbit" ] || [ "$kbit" -le 0 ] 2>/dev/null && { echo 0; return; }
+	awk -v k="$kbit" -v p="${pct:-92}" 'BEGIN {
+		if (p !~ /^[0-9]+$/) p = 92
+		if (p < 50) p = 50
+		if (p > 100) p = 100
+		r = int((k * p) / 100 + 0.5)
+		if (r < 1) r = 1
+		print r
 	}'
 }
 
@@ -191,7 +222,7 @@ resolve_iface() {
 	local cfg_iface="$1"
 	local mode="$2"
 	if [ -z "$cfg_iface" ] || [ "$cfg_iface" = "auto" ]; then
-		if [ "$mode" = "per_ip" ]; then
+		if [ "$mode" = "per_ip" ] || [ "$mode" = "elastic" ]; then
 			detect_lan_iface
 		else
 			detect_wan_iface
@@ -289,6 +320,8 @@ build_resolved_rules() {
 
 		if [ "$r_action" = "whitelist" ]; then
 			printf '%s\twhitelist\t0\t0\n' "$octet" >> "$out_file"
+		elif [ "$r_action" = "game" ]; then
+			printf '%s\tgame\t0\t0\n' "$octet" >> "$out_file"
 		elif [ "$r_action" = "limit" ]; then
 			r_dl="$(uci -q get "global_limit.${sec}.download" 2>/dev/null)"
 			r_ul="$(uci -q get "global_limit.${sec}.upload" 2>/dev/null)"
@@ -301,7 +334,7 @@ build_resolved_rules() {
 	done
 }
 
-# Echoes: "default" | "whitelist" | "limit:<kbit>"
+# Echoes: "default" | "whitelist" | "game" | "limit:<kbit>"
 lookup_octet_rule() {
 	local octet="$1"
 	local dir="$2" # "dl" or "ul"
@@ -316,6 +349,7 @@ lookup_octet_rule() {
 		END {
 			if (!found) { print "default"; exit }
 			if (act == "whitelist") { print "whitelist"; exit }
+			if (act == "game") { print "game"; exit }
 			if (k == 0) { print "whitelist"; exit }
 			print "limit:" k
 		}
@@ -451,15 +485,50 @@ apply_qdisc_cake() {
 	tc qdisc replace dev "$dev" root cake bandwidth "${kbit}kbit" besteffort nat $extra $oh_args 2>/dev/null
 }
 
+# Elastic CAKE on LAN: dst=download (dual-dsthost + ingress), src=upload (dual-srchost + optional ack-filter)
+apply_qdisc_cake_elastic() {
+	local dev="$1"
+	local kbit="$2"
+	local direction="$3"   # "dst" (download) or "src" (upload)
+	local overhead="$4"
+	local use_ack="${5:-1}"
+	local host_opt="dual-dsthost"
+	local extra="ingress"
+	local ack_opt=""
+	local oh_args
+	oh_args="$(cake_overhead_args "$overhead")"
+	if [ "$direction" = "src" ]; then
+		host_opt="dual-srchost"
+		extra=""
+		[ "$use_ack" = "1" ] && ack_opt="ack-filter"
+	fi
+
+	tc qdisc del dev "$dev" root 2>/dev/null || true
+	if [ -n "$ack_opt" ] && tc qdisc replace dev "$dev" root cake bandwidth "${kbit}kbit" besteffort nat $host_opt $ack_opt $oh_args 2>/dev/null; then
+		echo "cake(${host_opt}+ack)"
+		return 0
+	fi
+	if tc qdisc replace dev "$dev" root cake bandwidth "${kbit}kbit" besteffort nat $host_opt $extra $oh_args 2>/dev/null; then
+		echo "cake(${host_opt})"
+		return 0
+	fi
+	if tc qdisc replace dev "$dev" root cake bandwidth "${kbit}kbit" besteffort $host_opt $extra $oh_args 2>/dev/null; then
+		echo "cake(${host_opt})"
+		return 0
+	fi
+	return 1
+}
+
 apply_qdisc_htb() {
 	local dev="$1"
 	local kbit="$2"
-	local burst
+	local burst quantum
 	burst="$(calc_burst_bytes "$kbit")"
+	quantum="$(calc_quantum_bytes "$kbit")"
 
 	tc qdisc del dev "$dev" root 2>/dev/null || true
 	tc qdisc add dev "$dev" root handle 1: htb default 10 2>/dev/null || return 1
-	tc class add dev "$dev" parent 1: classid 1:10 htb rate "${kbit}kbit" ceil "${kbit}kbit" burst "$burst" cburst "$burst" quantum 15000 2>/dev/null || {
+	tc class add dev "$dev" parent 1: classid 1:10 htb rate "${kbit}kbit" ceil "${kbit}kbit" burst "$burst" cburst "$burst" quantum "$quantum" 2>/dev/null || {
 		tc qdisc del dev "$dev" root 2>/dev/null || true
 		return 1
 	}
@@ -534,13 +603,30 @@ apply_qdisc() {
 run_tc_batch() {
 	local dev="$1"
 	local batch_file="$2"
+	local err_file="$STATE_DIR/tc_last_err"
+	local err_msg=""
 
+	rm -f "$err_file"
 	tc qdisc del dev "$dev" root 2>/dev/null || true
-	if tc -batch "$batch_file" 2>/dev/null; then
+	if tc -batch "$batch_file" 2>"$err_file"; then
+		rm -f "$err_file"
 		return 0
 	fi
+
+	# Fallback line-by-line (tc-tiny in some 21.02 builds does not support -batch)
 	tc qdisc del dev "$dev" root 2>/dev/null || true
-	return 1
+	while IFS= read -r line; do
+		[ -z "$line" ] && continue
+		# shellcheck disable=SC2086
+		if ! err_msg="$(tc $line 2>&1)"; then
+			printf '命令失败: tc %s -> %s\n' "$line" "${err_msg:-exit error}" > "$err_file"
+			tc qdisc del dev "$dev" root 2>/dev/null || true
+			return 1
+		fi
+	done < "$batch_file"
+
+	rm -f "$err_file"
+	return 0
 }
 
 write_per_ip_batch() {
@@ -553,6 +639,8 @@ write_per_ip_batch() {
 	local router_ip="$7"
 	local leaf_qdisc="$8"    # "none" | "fq_codel" | "sfq"
 	local ipv6_mode="$9"     # "ignore" | "cap"
+	local bypass_router="${10:-1}"
+	local elastic_mode="${11:-0}"
 
 	local cidr="${prefix}.0/24"
 	local hash_offset="16"
@@ -571,24 +659,30 @@ write_per_ip_batch() {
 
 	local parent_class="1:"
 	local min_share=0
+	local game_share=0
 	if [ "$total_kbit" -gt 0 ]; then
 		parent_class="1:1"
 		min_share=$((total_kbit / 64))
 		[ "$min_share" -lt 128 ] && min_share=128
+		[ "$min_share" -gt "$total_kbit" ] && min_share="$total_kbit"
+		game_share=$((total_kbit / 8))
+		[ "$game_share" -lt "$min_share" ] && game_share="$min_share"
+		[ "$game_share" -gt "$total_kbit" ] && game_share="$total_kbit"
 	fi
 
 	{
 		echo "qdisc add dev $dev root handle 1: htb default 999 r2q 100"
-		echo "class add dev $dev parent 1: classid 1:999 htb rate 1000mbit ceil 1000mbit burst 1m cburst 1m quantum 60000"
+		echo "class add dev $dev parent 1: classid 1:999 htb rate 10000mbit ceil 10000mbit burst 1m cburst 1m quantum 60000"
 
 		if [ "$total_kbit" -gt 0 ]; then
-			local tburst
+			local tburst tquantum
 			tburst="$(calc_burst_bytes "$total_kbit")"
-			echo "class add dev $dev parent 1: classid 1:1 htb rate ${total_kbit}kbit ceil ${total_kbit}kbit burst $tburst cburst $tburst quantum 60000"
+			tquantum="$(calc_quantum_bytes "$total_kbit")"
+			echo "class add dev $dev parent 1: classid 1:1 htb rate ${total_kbit}kbit ceil ${total_kbit}kbit burst $tburst cburst $tburst quantum $tquantum"
 		fi
 
-		# Priority 1: bypass router itself (LuCI/SSH/DNS/DHCP) and LAN-to-LAN traffic
-		if [ -n "$router_ip" ]; then
+		# Priority 1: optionally bypass router itself (LuCI/SSH/DNS/DHCP) and always bypass LAN-to-LAN traffic
+		if [ "$bypass_router" = "1" ] && [ -n "$router_ip" ]; then
 			echo "filter add dev $dev parent 1: protocol ip prio 1 u32 match ip $router_match_dir ${router_ip}/32 flowid 1:999"
 		fi
 		echo "filter add dev $dev parent 1: protocol ip prio 1 u32 match ip src $cidr match ip dst $cidr flowid 1:999"
@@ -600,22 +694,41 @@ write_per_ip_batch() {
 		local i=1
 		while [ "$i" -le 254 ]; do
 			if [ "$i" != "$router_last" ]; then
-				local bucket_hex class_hex rule_res ip_kbit
+				local bucket_hex class_hex rule_res ip_kbit ip_prio ip_rate ip_burst ip_quantum
 				bucket_hex="$(printf '%x' "$i")"
 				class_hex="$(printf '%x' $((256 + i)))"
 				rule_res="$(lookup_octet_rule "$i" "$dir_key")"
 
 				if [ "$rule_res" = "whitelist" ]; then
 					echo "filter add dev $dev parent 1: protocol ip prio 2 u32 ht 2:${bucket_hex}: match ip $direction ${prefix}.${i}/32 flowid 1:999"
+				elif [ "$rule_res" = "game" ]; then
+					if [ "$total_kbit" -gt 0 ]; then
+						ip_kbit="$total_kbit"
+						ip_rate="$game_share"
+						ip_burst="$(calc_burst_bytes "$ip_kbit")"
+						ip_quantum="$(calc_quantum_bytes "$ip_rate")"
+						echo "class add dev $dev parent $parent_class classid 1:${class_hex} htb rate ${ip_rate}kbit ceil ${ip_kbit}kbit burst $ip_burst cburst $ip_burst quantum $ip_quantum prio 0"
+						if [ "$leaf_qdisc" = "fq_codel" ]; then
+							echo "qdisc add dev $dev parent 1:${class_hex} handle ${class_hex}: fq_codel limit 256 flows 64 quantum 300"
+						elif [ "$leaf_qdisc" = "sfq" ]; then
+							echo "qdisc add dev $dev parent 1:${class_hex} handle ${class_hex}: sfq perturb 10"
+						fi
+						echo "filter add dev $dev parent 1: protocol ip prio 2 u32 ht 2:${bucket_hex}: match ip $direction ${prefix}.${i}/32 flowid 1:${class_hex}"
+					else
+						echo "filter add dev $dev parent 1: protocol ip prio 2 u32 ht 2:${bucket_hex}: match ip $direction ${prefix}.${i}/32 flowid 1:999"
+					fi
 				else
+					ip_prio=""
 					if [ "${rule_res#limit:}" != "$rule_res" ]; then
 						ip_kbit="${rule_res#limit:}"
+						[ "$elastic_mode" = "1" ] && [ "$total_kbit" -gt 0 ] && [ "$ip_kbit" -gt "$total_kbit" ] && ip_kbit="$total_kbit"
+						[ "$elastic_mode" = "1" ] && ip_prio="2"
 					else
 						ip_kbit="$default_kbit"
+						[ "$elastic_mode" = "1" ] && ip_prio="3"
 					fi
 
 					if [ "$ip_kbit" -gt 0 ]; then
-						local ip_rate ip_burst
 						ip_burst="$(calc_burst_bytes "$ip_kbit")"
 						if [ "$total_kbit" -gt 0 ]; then
 							ip_rate="$min_share"
@@ -623,7 +736,12 @@ write_per_ip_batch() {
 						else
 							ip_rate="$ip_kbit"
 						fi
-						echo "class add dev $dev parent $parent_class classid 1:${class_hex} htb rate ${ip_rate}kbit ceil ${ip_kbit}kbit burst $ip_burst cburst $ip_burst quantum 15000"
+						ip_quantum="$(calc_quantum_bytes "$ip_rate")"
+						if [ -n "$ip_prio" ]; then
+							echo "class add dev $dev parent $parent_class classid 1:${class_hex} htb rate ${ip_rate}kbit ceil ${ip_kbit}kbit burst $ip_burst cburst $ip_burst quantum $ip_quantum prio $ip_prio"
+						else
+							echo "class add dev $dev parent $parent_class classid 1:${class_hex} htb rate ${ip_rate}kbit ceil ${ip_kbit}kbit burst $ip_burst cburst $ip_burst quantum $ip_quantum"
+						fi
 						if [ "$leaf_qdisc" = "fq_codel" ]; then
 							echo "qdisc add dev $dev parent 1:${class_hex} handle ${class_hex}: fq_codel limit 256 flows 64 quantum 300"
 						elif [ "$leaf_qdisc" = "sfq" ]; then
@@ -659,7 +777,7 @@ write_per_ip_batch() {
 	} > "$batch_file"
 }
 
-# Echoes resolved algorithm name on success (e.g. "per-ip-htb+sfq")
+# Echoes resolved algorithm name on success (e.g. "per-ip-htb+sfq" or "elastic-htb+fq_codel+prio")
 apply_per_ip_htb() {
 	local dev="$1"
 	local kbit="$2"
@@ -669,18 +787,27 @@ apply_per_ip_htb() {
 	local router_ip="$6"
 	local leaf_pref="$7"
 	local ipv6_mode="$8"
+	local bypass_router="${9:-1}"
+	local elastic_mode="${10:-0}"
+
+	local base_tag="per-ip-htb"
+	[ "$elastic_mode" = "1" ] && base_tag="elastic-htb"
 
 	local batch_file="$STATE_DIR/tc_batch_${direction}.txt"
 	local used_leaf="$leaf_pref"
 	local used_v6="$ipv6_mode"
 
 	# Attempt 1: requested leaf_qdisc + ipv6_mode
-	write_per_ip_batch "$batch_file" "$dev" "$kbit" "$total_kbit" "$direction" "$prefix" "$router_ip" "$used_leaf" "$used_v6"
+	write_per_ip_batch "$batch_file" "$dev" "$kbit" "$total_kbit" "$direction" "$prefix" "$router_ip" "$used_leaf" "$used_v6" "$bypass_router" "$elastic_mode"
 	if run_tc_batch "$dev" "$batch_file"; then
 		rm -f "$batch_file"
-		local tag="per-ip-htb"
+		local tag="$base_tag"
 		[ "$used_leaf" != "none" ] && tag="${tag}+${used_leaf}"
-		[ "$total_kbit" -gt 0 ] && tag="${tag}+total"
+		if [ "$elastic_mode" = "1" ]; then
+			tag="${tag}+prio"
+		elif [ "$total_kbit" -gt 0 ]; then
+			tag="${tag}+total"
+		fi
 		echo "$tag"
 		return 0
 	fi
@@ -688,12 +815,16 @@ apply_per_ip_htb() {
 	# Attempt 2: drop leaf_qdisc if module isn't supported by kernel
 	if [ "$used_leaf" != "none" ]; then
 		used_leaf="none"
-		write_per_ip_batch "$batch_file" "$dev" "$kbit" "$total_kbit" "$direction" "$prefix" "$router_ip" "$used_leaf" "$used_v6"
+		write_per_ip_batch "$batch_file" "$dev" "$kbit" "$total_kbit" "$direction" "$prefix" "$router_ip" "$used_leaf" "$used_v6" "$bypass_router" "$elastic_mode"
 		if run_tc_batch "$dev" "$batch_file"; then
 			rm -f "$batch_file"
 			log_info "Leaf qdisc ${leaf_pref} unavailable on ${dev}, fell back to plain HTB"
-			local tag="per-ip-htb"
-			[ "$total_kbit" -gt 0 ] && tag="${tag}+total"
+			local tag="$base_tag"
+			if [ "$elastic_mode" = "1" ]; then
+				tag="${tag}+prio"
+			elif [ "$total_kbit" -gt 0 ]; then
+				tag="${tag}+total"
+			fi
 			echo "$tag"
 			return 0
 		fi
@@ -702,12 +833,16 @@ apply_per_ip_htb() {
 	# Attempt 3: drop IPv6 filter if kernel u32 ipv6 match fails
 	if [ "$used_v6" = "cap" ]; then
 		used_v6="ignore"
-		write_per_ip_batch "$batch_file" "$dev" "$kbit" "$total_kbit" "$direction" "$prefix" "$router_ip" "none" "$used_v6"
+		write_per_ip_batch "$batch_file" "$dev" "$kbit" "$total_kbit" "$direction" "$prefix" "$router_ip" "none" "$used_v6" "$bypass_router" "$elastic_mode"
 		if run_tc_batch "$dev" "$batch_file"; then
 			rm -f "$batch_file"
 			log_info "IPv6 u32 cap unavailable on ${dev}, fell back to IPv4-only"
-			local tag="per-ip-htb"
-			[ "$total_kbit" -gt 0 ] && tag="${tag}+total"
+			local tag="$base_tag"
+			if [ "$elastic_mode" = "1" ]; then
+				tag="${tag}+prio"
+			elif [ "$total_kbit" -gt 0 ]; then
+				tag="${tag}+total"
+			fi
 			echo "$tag"
 			return 0
 		fi
@@ -739,7 +874,8 @@ pause_mtk_hnat() {
 								log_info "Paused MTK HWNAT (hook_toggle=${after}) while rate limit is active"
 								;;
 							*)
-								log_err "无法暂停 MTK HWNAT（hook_toggle 当前仍为: ${after}）"
+								log_hnat_warn "限速规则已挂载，但无法暂停 MTK HWNAT（hook_toggle 当前仍为: ${after}）"
+								return 1
 								;;
 						esac
 						;;
@@ -794,6 +930,7 @@ clear_rules() {
 
 	rm -f "$STATE_DIR/iface" "$STATE_DIR/ifb" "$STATE_DIR/ifb_created" \
 		"$STATE_DIR/mode" "$STATE_DIR/lan_cidr" "$STATE_DIR/router_ip" \
+		"$STATE_DIR/bypass_router_ip" "$STATE_DIR/hnat_warn" \
 		"$STATE_DIR/qdisc_up" "$STATE_DIR/qdisc_down" \
 		"$STATE_DIR/dl_kbit" "$STATE_DIR/ul_kbit" \
 		"$STATE_DIR/total_dl_kbit" "$STATE_DIR/total_ul_kbit" \
@@ -868,15 +1005,20 @@ cmd_start() {
 		return 1
 	fi
 
-	local mode unit cfg_iface cfg_cidr dl_val ul_val tot_dl_val tot_ul_val qdisc_pref overhead leaf_qdisc ipv6_mode pause_hnat
+	local mode unit cfg_iface cfg_cidr bypass_router dl_val ul_val tot_dl_val tot_ul_val qdisc_pref overhead leaf_qdisc ipv6_mode pause_hnat
+	local elastic_engine elastic_reserve_pct elastic_ack
 	mode="$(uci_get mode)"
 	unit="$(uci_get unit)"
 	cfg_iface="$(uci_get interface)"
 	cfg_cidr="$(uci_get lan_cidr)"
+	bypass_router="$(uci_get bypass_router_ip)"
 	dl_val="$(uci_get download_mbps)"
 	ul_val="$(uci_get upload_mbps)"
 	tot_dl_val="$(uci_get total_download)"
 	tot_ul_val="$(uci_get total_upload)"
+	elastic_engine="$(uci_get elastic_engine)"
+	elastic_reserve_pct="$(uci_get elastic_reserve_pct)"
+	elastic_ack="$(uci_get elastic_cake_ack_filter)"
 	qdisc_pref="$(uci_get qdisc)"
 	overhead="$(uci_get overhead)"
 	leaf_qdisc="$(uci_get leaf_qdisc)"
@@ -887,6 +1029,10 @@ cmd_start() {
 	[ -z "$unit" ] && unit="mbps"
 	[ -z "$cfg_iface" ] && cfg_iface="auto"
 	[ -z "$cfg_cidr" ] && cfg_cidr="auto"
+	[ -z "$bypass_router" ] && bypass_router="1"
+	[ -z "$elastic_engine" ] && elastic_engine="auto"
+	[ -z "$elastic_reserve_pct" ] && elastic_reserve_pct="92"
+	[ -z "$elastic_ack" ] && elastic_ack="1"
 	[ -z "$qdisc_pref" ] && qdisc_pref="auto"
 	[ -z "$overhead" ] && overhead="none"
 	[ -z "$leaf_qdisc" ] && leaf_qdisc="none"
@@ -913,6 +1059,7 @@ cmd_start() {
 	load_kmods
 	printf '%s\n' "$dev" > "$STATE_DIR/iface"
 	printf '%s\n' "$mode" > "$STATE_DIR/mode"
+	printf '%s\n' "$bypass_router" > "$STATE_DIR/bypass_router_ip"
 
 	local qdisc_up="" qdisc_down=""
 
@@ -932,7 +1079,7 @@ cmd_start() {
 		else
 			if ! valid_cidr24 "$cfg_cidr"; then
 				clear_rules
-				log_err "局域网网段格式无效: ${cfg_cidr}（仅支持 /24，例如 192.168.1.0/24）"
+				log_err "局域网网段格式无效: ${cfg_cidr}（仅支持末段为 .0/24 的网段，例如 192.168.5.0/24）"
 				return 1
 			fi
 			lan_cidr="$cfg_cidr"
@@ -956,9 +1103,15 @@ cmd_start() {
 
 		# Download on br-lan egress (match ip dst)
 		if [ "$dl_kbit" -gt 0 ] || [ "$tot_dl_kbit" -gt 0 ] || has_custom_limit_rules; then
-			qdisc_down="$(apply_per_ip_htb "$dev" "$dl_kbit" "$tot_dl_kbit" "dst" "$lan_prefix" "$router_ip" "$leaf_qdisc" "$ipv6_mode")" || {
+			qdisc_down="$(apply_per_ip_htb "$dev" "$dl_kbit" "$tot_dl_kbit" "dst" "$lan_prefix" "$router_ip" "$leaf_qdisc" "$ipv6_mode" "$bypass_router")" || {
+				local tc_detail=""
+				[ -f "$STATE_DIR/tc_last_err" ] && tc_detail="$(head -n 1 "$STATE_DIR/tc_last_err" 2>/dev/null || true)"
 				clear_rules
-				log_err "无法在 ${dev} 上创建按 IP 下载限速规则，请检查 kmod-sched-core / cls_u32"
+				if [ -n "$tc_detail" ]; then
+					log_err "无法在 ${dev} 上创建按 IP 下载限速规则（${tc_detail}）"
+				else
+					log_err "无法在 ${dev} 上创建按 IP 下载限速规则，请检查 kmod-sched-core / cls_u32"
+				fi
 				return 1
 			}
 			printf '%s\n' "$qdisc_down" > "$STATE_DIR/qdisc_down"
@@ -972,13 +1125,135 @@ cmd_start() {
 				clear_rules
 				return 1
 			}
-			qdisc_up="$(apply_per_ip_htb "$ifb_dev" "$ul_kbit" "$tot_ul_kbit" "src" "$lan_prefix" "$router_ip" "$leaf_qdisc" "$ipv6_mode")" || {
+			qdisc_up="$(apply_per_ip_htb "$ifb_dev" "$ul_kbit" "$tot_ul_kbit" "src" "$lan_prefix" "$router_ip" "$leaf_qdisc" "$ipv6_mode" "$bypass_router")" || {
+				local tc_detail=""
+				[ -f "$STATE_DIR/tc_last_err" ] && tc_detail="$(head -n 1 "$STATE_DIR/tc_last_err" 2>/dev/null || true)"
 				clear_rules
-				log_err "无法在 ${ifb_dev} 上创建按 IP 上传限速规则，请检查 kmod-sched-core / cls_u32"
+				if [ -n "$tc_detail" ]; then
+					log_err "无法在 ${ifb_dev} 上创建按 IP 上传限速规则（${tc_detail}）"
+				else
+					log_err "无法在 ${ifb_dev} 上创建按 IP 上传限速规则，请检查 kmod-sched-core / cls_u32"
+				fi
 				return 1
 			}
 			printf '%s\n' "$qdisc_up" > "$STATE_DIR/qdisc_up"
 			printf '%s\n' "$ul_kbit" > "$STATE_DIR/ul_kbit"
+		fi
+	elif [ "$mode" = "elastic" ]; then
+		local eff_dl_kbit eff_ul_kbit router_ip="" lan_prefix="" lan_cidr="" use_cake=0
+		eff_dl_kbit="$(apply_reserve_pct "$dl_kbit" "$elastic_reserve_pct")"
+		eff_ul_kbit="$(apply_reserve_pct "$ul_kbit" "$elastic_reserve_pct")"
+
+		if [ "$eff_dl_kbit" -eq 0 ] && [ "$eff_ul_kbit" -eq 0 ]; then
+			clear_rules
+			log_info "Both download and upload rates are 0 in elastic mode, nothing to apply"
+			return 0
+		fi
+
+		router_ip="$(detect_lan_ipv4 "$dev" 2>/dev/null || true)"
+		if [ "$cfg_cidr" = "auto" ]; then
+			if [ -n "$router_ip" ]; then
+				lan_prefix="${router_ip%.*}"
+				lan_cidr="${lan_prefix}.0/24"
+			fi
+		else
+			if ! valid_cidr24 "$cfg_cidr"; then
+				clear_rules
+				log_err "局域网网段格式无效: ${cfg_cidr}（仅支持末段为 .0/24 的网段，例如 192.168.5.0/24）"
+				return 1
+			fi
+			lan_cidr="$cfg_cidr"
+			lan_prefix="${cfg_cidr%.0/24}"
+		fi
+
+		[ -n "$lan_cidr" ] && printf '%s\n' "$lan_cidr" > "$STATE_DIR/lan_cidr"
+		[ -n "$router_ip" ] && printf '%s\n' "$router_ip" > "$STATE_DIR/router_ip"
+		printf '%s\n' "$eff_dl_kbit" > "$STATE_DIR/total_dl_kbit"
+		printf '%s\n' "$eff_ul_kbit" > "$STATE_DIR/total_ul_kbit"
+		[ -n "$lan_prefix" ] && build_resolved_rules "$lan_prefix" "$unit"
+
+		local want_cake=0
+		if [ "$elastic_engine" = "cake" ]; then
+			want_cake=1
+		elif [ "$elastic_engine" = "auto" ]; then
+			if ls /lib/modules/"$(uname -r)"/sch_cake.ko >/dev/null 2>&1 || grep -q '^sch_cake ' /proc/modules 2>/dev/null; then
+				want_cake=1
+			fi
+		fi
+
+		if [ "$want_cake" = "1" ]; then
+			local cake_ok=1
+			if [ "$eff_dl_kbit" -gt 0 ]; then
+				qdisc_down="$(apply_qdisc_cake_elastic "$dev" "$eff_dl_kbit" "dst" "$overhead" "$elastic_ack")" || cake_ok=0
+			fi
+			if [ "$cake_ok" = "1" ] && [ "$eff_ul_kbit" -gt 0 ]; then
+				local ifb_dev
+				ifb_dev="$(setup_ingress_redirect "$dev")" || cake_ok=0
+				if [ "$cake_ok" = "1" ]; then
+					qdisc_up="$(apply_qdisc_cake_elastic "$ifb_dev" "$eff_ul_kbit" "src" "$overhead" "$elastic_ack")" || cake_ok=0
+				fi
+			fi
+			if [ "$cake_ok" = "1" ]; then
+				use_cake=1
+				[ -n "$qdisc_down" ] && { printf '%s\n' "$qdisc_down" > "$STATE_DIR/qdisc_down"; printf '%s\n' "$eff_dl_kbit" > "$STATE_DIR/dl_kbit"; }
+				[ -n "$qdisc_up" ] && { printf '%s\n' "$qdisc_up" > "$STATE_DIR/qdisc_up"; printf '%s\n' "$eff_ul_kbit" > "$STATE_DIR/ul_kbit"; }
+			elif [ "$elastic_engine" = "cake" ]; then
+				clear_rules
+				log_err "无法在接口 ${dev} 上挂载 CAKE 弹性限速，请安装 kmod-sched-cake 或将引擎改为“自动选择”"
+				return 1
+			else
+				tc qdisc del dev "$dev" root 2>/dev/null || true
+				tc qdisc del dev "$dev" ingress 2>/dev/null || true
+				qdisc_down=""
+				qdisc_up=""
+			fi
+		fi
+
+		if [ "$use_cake" = "0" ]; then
+			if [ -z "$lan_prefix" ]; then
+				clear_rules
+				log_err "弹性全局回退到 HTB 游戏优先模式时无法检测局域网 /24 网段，请手动填写 lan_cidr"
+				return 1
+			fi
+			local el_leaf="$leaf_qdisc"
+			[ "$el_leaf" = "none" ] && el_leaf="fq_codel"
+
+			if [ "$eff_dl_kbit" -gt 0 ]; then
+				qdisc_down="$(apply_per_ip_htb "$dev" "$eff_dl_kbit" "$eff_dl_kbit" "dst" "$lan_prefix" "$router_ip" "$el_leaf" "$ipv6_mode" "$bypass_router" "1")" || {
+					local tc_detail=""
+					[ -f "$STATE_DIR/tc_last_err" ] && tc_detail="$(head -n 1 "$STATE_DIR/tc_last_err" 2>/dev/null || true)"
+					clear_rules
+					if [ -n "$tc_detail" ]; then
+						log_err "无法在 ${dev} 上创建弹性下载限速规则（${tc_detail}）"
+					else
+						log_err "无法在 ${dev} 上创建弹性下载限速规则，请检查 kmod-sched-core / cls_u32"
+					fi
+					return 1
+				}
+				printf '%s\n' "$qdisc_down" > "$STATE_DIR/qdisc_down"
+				printf '%s\n' "$eff_dl_kbit" > "$STATE_DIR/dl_kbit"
+			fi
+
+			if [ "$eff_ul_kbit" -gt 0 ]; then
+				local ifb_dev
+				ifb_dev="$(setup_ingress_redirect "$dev")" || {
+					clear_rules
+					return 1
+				}
+				qdisc_up="$(apply_per_ip_htb "$ifb_dev" "$eff_ul_kbit" "$eff_ul_kbit" "src" "$lan_prefix" "$router_ip" "$el_leaf" "$ipv6_mode" "$bypass_router" "1")" || {
+					local tc_detail=""
+					[ -f "$STATE_DIR/tc_last_err" ] && tc_detail="$(head -n 1 "$STATE_DIR/tc_last_err" 2>/dev/null || true)"
+					clear_rules
+					if [ -n "$tc_detail" ]; then
+						log_err "无法在 ${ifb_dev} 上创建弹性上传限速规则（${tc_detail}）"
+					else
+						log_err "无法在 ${ifb_dev} 上创建弹性上传限速规则，请检查 kmod-sched-core / cls_u32"
+					fi
+					return 1
+				}
+				printf '%s\n' "$qdisc_up" > "$STATE_DIR/qdisc_up"
+				printf '%s\n' "$eff_ul_kbit" > "$STATE_DIR/ul_kbit"
+			fi
 		fi
 	else
 		if [ "$dl_kbit" -eq 0 ] && [ "$ul_kbit" -eq 0 ]; then
@@ -1014,7 +1289,7 @@ cmd_start() {
 	fi
 
 	if [ "$pause_hnat" = "1" ]; then
-		pause_mtk_hnat
+		pause_mtk_hnat || true
 	fi
 
 	printf '1\n' > "$STATE_DIR/active"
@@ -1111,8 +1386,8 @@ check_offload() {
 }
 
 cmd_status() {
-	local active=0 sched_paused=0 mode="" iface="" ifb="" lan_cidr="" router_ip=""
-	local qdisc_up="" qdisc_down="" dl_kbit="0" ul_kbit="0" total_dl_kbit="0" total_ul_kbit="0" last_error=""
+	local active=0 sched_paused=0 mode="" iface="" ifb="" lan_cidr="" router_ip="" bypass_router_ip=""
+	local qdisc_up="" qdisc_down="" dl_kbit="0" ul_kbit="0" total_dl_kbit="0" total_ul_kbit="0" last_error="" hnat_warn=""
 
 	[ -f "$STATE_DIR/active" ] && active="$(cat "$STATE_DIR/active" 2>/dev/null)"
 	[ -f "$STATE_DIR/sched_paused" ] && sched_paused="$(cat "$STATE_DIR/sched_paused" 2>/dev/null)"
@@ -1121,6 +1396,7 @@ cmd_status() {
 	[ -f "$STATE_DIR/ifb" ] && ifb="$(cat "$STATE_DIR/ifb" 2>/dev/null)"
 	[ -f "$STATE_DIR/lan_cidr" ] && lan_cidr="$(cat "$STATE_DIR/lan_cidr" 2>/dev/null)"
 	[ -f "$STATE_DIR/router_ip" ] && router_ip="$(cat "$STATE_DIR/router_ip" 2>/dev/null)"
+	[ -f "$STATE_DIR/bypass_router_ip" ] && bypass_router_ip="$(cat "$STATE_DIR/bypass_router_ip" 2>/dev/null)"
 	[ -f "$STATE_DIR/qdisc_up" ] && qdisc_up="$(cat "$STATE_DIR/qdisc_up" 2>/dev/null)"
 	[ -f "$STATE_DIR/qdisc_down" ] && qdisc_down="$(cat "$STATE_DIR/qdisc_down" 2>/dev/null)"
 	[ -f "$STATE_DIR/dl_kbit" ] && dl_kbit="$(cat "$STATE_DIR/dl_kbit" 2>/dev/null)"
@@ -1128,17 +1404,24 @@ cmd_status() {
 	[ -f "$STATE_DIR/total_dl_kbit" ] && total_dl_kbit="$(cat "$STATE_DIR/total_dl_kbit" 2>/dev/null)"
 	[ -f "$STATE_DIR/total_ul_kbit" ] && total_ul_kbit="$(cat "$STATE_DIR/total_ul_kbit" 2>/dev/null)"
 	[ -f "$STATE_DIR/last_error" ] && last_error="$(head -n 1 "$STATE_DIR/last_error" 2>/dev/null)"
+	[ -f "$STATE_DIR/hnat_warn" ] && hnat_warn="$(head -n 1 "$STATE_DIR/hnat_warn" 2>/dev/null)"
 
-	local cfg_mode cfg_unit cfg_ipv6 cfg_leaf cfg_sched_en cfg_sched_start cfg_sched_end cfg_sched_act
+	local cfg_mode cfg_unit cfg_ipv6 cfg_leaf cfg_bypass cfg_sched_en cfg_sched_start cfg_sched_end cfg_sched_act
+	local cfg_el_engine cfg_el_pct cfg_el_ack
 	cfg_mode="$(uci_get mode)"; [ -z "$cfg_mode" ] && cfg_mode="per_ip"
 	cfg_unit="$(uci_get unit)"; [ -z "$cfg_unit" ] && cfg_unit="mbps"
 	cfg_ipv6="$(uci_get ipv6_mode)"; [ -z "$cfg_ipv6" ] && cfg_ipv6="ignore"
 	cfg_leaf="$(uci_get leaf_qdisc)"; [ -z "$cfg_leaf" ] && cfg_leaf="none"
+	cfg_bypass="$(uci_get bypass_router_ip)"; [ -z "$cfg_bypass" ] && cfg_bypass="1"
+	cfg_el_engine="$(uci_get elastic_engine)"; [ -z "$cfg_el_engine" ] && cfg_el_engine="auto"
+	cfg_el_pct="$(uci_get elastic_reserve_pct)"; [ -z "$cfg_el_pct" ] && cfg_el_pct="92"
+	cfg_el_ack="$(uci_get elastic_cake_ack_filter)"; [ -z "$cfg_el_ack" ] && cfg_el_ack="1"
 	cfg_sched_en="$(uci_get sched_enabled)"; [ -z "$cfg_sched_en" ] && cfg_sched_en="0"
 	cfg_sched_start="$(uci_get sched_start)"; [ -z "$cfg_sched_start" ] && cfg_sched_start="08:00"
 	cfg_sched_end="$(uci_get sched_end)"; [ -z "$cfg_sched_end" ] && cfg_sched_end="23:00"
 	cfg_sched_act="$(uci_get sched_action)"; [ -z "$cfg_sched_act" ] && cfg_sched_act="limit"
 	[ -z "$mode" ] && mode="$cfg_mode"
+	[ -z "$bypass_router_ip" ] && bypass_router_ip="$cfg_bypass"
 
 	local detected_wan="" detected_lan="" detected_lan_ip="" ipv6_addr="" ipv6_global=0
 	detected_wan="$(detect_wan_iface 2>/dev/null || true)"
@@ -1152,7 +1435,7 @@ cmd_status() {
 	local ul_stats="0 0 0 0"
 	local dl_stats="0 0 0 0"
 	if [ "$active" = "1" ]; then
-		if [ "$mode" = "per_ip" ]; then
+		if [ "$mode" = "per_ip" ] || [ "$mode" = "elastic" ]; then
 			[ -n "$iface" ] && dl_stats="$(parse_tc_stats "$iface")"
 			[ -n "$ifb" ] && ul_stats="$(parse_tc_stats "$ifb")"
 		else
@@ -1172,6 +1455,10 @@ cmd_status() {
 	echo "cfg_qdisc=$(uci_get qdisc)"
 	echo "cfg_ipv6=$cfg_ipv6"
 	echo "cfg_leaf=$cfg_leaf"
+	echo "bypass_router_ip=$bypass_router_ip"
+	echo "cfg_elastic_engine=$cfg_el_engine"
+	echo "cfg_reserve_pct=$cfg_el_pct"
+	echo "cfg_ack_filter=$cfg_el_ack"
 	echo "sched_enabled=$cfg_sched_en"
 	echo "sched_start=$cfg_sched_start"
 	echo "sched_end=$cfg_sched_end"
@@ -1194,6 +1481,7 @@ cmd_status() {
 	echo "ul_stats=$ul_stats"
 	echo "dl_stats=$dl_stats"
 	echo "last_error=$last_error"
+	echo "hnat_warn=$hnat_warn"
 	check_deps
 	check_offload
 }
@@ -1201,9 +1489,10 @@ cmd_status() {
 cmd_hotplug() {
 	local action="$1"
 	local hp_dev="$2"
-	local enabled cfg_mode cfg_iface target_dev
+	local enabled cfg_mode cfg_iface target_dev cur_active cur_iface
 
 	[ "$action" != "ifup" ] && [ "$action" != "ifupdate" ] && return 0
+	[ -z "$hp_dev" ] && return 0
 	enabled="$(uci_get enabled)"
 	[ "$enabled" != "1" ] && return 0
 
@@ -1214,10 +1503,18 @@ cmd_hotplug() {
 	target_dev="$(resolve_iface "$cfg_iface" "$cfg_mode" 2>/dev/null || true)"
 	[ -z "$target_dev" ] && return 0
 
-	if [ -z "$hp_dev" ] || [ "$hp_dev" = "$target_dev" ]; then
-		log_info "Interface ${target_dev} updated (${action}), reapplying ${cfg_mode} limit"
-		cmd_start
+	[ "$hp_dev" != "$target_dev" ] && return 0
+
+	if [ "$action" = "ifupdate" ] && [ -f "$STATE_DIR/active" ]; then
+		cur_active="$(cat "$STATE_DIR/active" 2>/dev/null)"
+		cur_iface="$(cat "$STATE_DIR/iface" 2>/dev/null)"
+		if [ "$cur_active" = "1" ] && [ "$cur_iface" = "$target_dev" ]; then
+			return 0
+		fi
 	fi
+
+	log_info "Interface ${target_dev} updated (${action}), reapplying ${cfg_mode} limit"
+	cmd_start
 }
 
 cmd_list_ifaces() {

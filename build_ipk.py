@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 
 PKG_NAME = "luci-app-global-limit"
-PKG_VERSION = "1.3.0-1"
+PKG_VERSION = "1.4.1-1"
 PKG_ARCH = "all"
 OUTPUT_NAME = f"{PKG_NAME}_{PKG_VERSION}_{PKG_ARCH}.ipk"
 

@@ -74,6 +74,7 @@
 		color: #fff;
 	}
 	.gl-badge-wl { background: #059669; }
+	.gl-badge-game { background: #7c3aed; }
 	.gl-badge-lim { background: #d97706; }
 	.gl-grid {
 		display: grid;
@@ -251,7 +252,7 @@
 		<div class="gl-ip-title">
 			<span>实时各 IP 速度</span>
 			<div>
-				<span class="gl-ip-sub" id="gl-ip-sub" style="margin-right:8px;">每 2 秒自动刷新 · 按实时下载速度排序</span>
+				<span class="gl-ip-sub" id="gl-ip-sub" style="margin-right:8px;">每 3 秒自动刷新 · 按实时下载速度排序</span>
 				<button type="button" id="gl-btn-pause" class="gl-btn gl-btn-sm">暂停刷新</button>
 			</div>
 		</div>
@@ -366,7 +367,11 @@
 		var sub = document.getElementById('gl-ip-sub');
 		if (!panel || !tbody) return;
 
-		if (!data.active || data.mode !== 'per_ip') {
+		var showIpTable = data.active && (
+			data.mode === 'per_ip' ||
+			(data.mode === 'elastic' && (!data.qdisc_down || data.qdisc_down.indexOf('cake') !== 0))
+		);
+		if (!showIpTable) {
 			panel.style.display = 'none';
 			prevTsMs = null;
 			prevMap = {};
@@ -443,7 +448,7 @@
 		});
 
 		if (sub) {
-			sub.textContent = '活跃 IP：' + rows.length + ' · 每 2 秒自动刷新 · 按实时下载速度排序';
+			sub.textContent = '活跃 IP：' + rows.length + ' · 每 3 秒自动刷新 · 按实时下载速度排序';
 		}
 
 		clearEl(tbody);
@@ -500,6 +505,11 @@
 					wlB.className = 'gl-badge-rule gl-badge-wl';
 					wlB.textContent = '白名单';
 					tdIp.appendChild(wlB);
+				} else if (r.rule === 'game') {
+					var gmB = document.createElement('span');
+					gmB.className = 'gl-badge-rule gl-badge-game';
+					gmB.textContent = '游戏优先';
+					tdIp.appendChild(gmB);
 				} else if (r.rule === 'limit') {
 					var limB = document.createElement('span');
 					limB.className = 'gl-badge-rule gl-badge-lim';
@@ -552,7 +562,7 @@
 				tr.appendChild(tdStat);
 
 				var tdAct = document.createElement('td');
-				if (r.rule === 'whitelist' || r.rule === 'limit') {
+				if (r.rule === 'whitelist' || r.rule === 'game' || r.rule === 'limit') {
 					var btnDel = document.createElement('button');
 					btnDel.type = 'button';
 					btnDel.className = 'gl-btn gl-btn-sm gl-btn-danger';
@@ -578,6 +588,21 @@
 						});
 					};
 					tdAct.appendChild(btnWl);
+
+					var btnGm = document.createElement('button');
+					btnGm.type = 'button';
+					btnGm.className = 'gl-btn gl-btn-sm';
+					btnGm.textContent = '游戏';
+					btnGm.onclick = function() {
+						postAction(URL_QUICK_RULE, {
+							target: r.ip,
+							action: 'game',
+							comment: r.host || ''
+						}, function() {
+							window.location.reload();
+						});
+					};
+					tdAct.appendChild(btnGm);
 
 					var btnLim = document.createElement('button');
 					btnLim.type = 'button';
@@ -648,9 +673,19 @@
 			badge.textContent = '已停用';
 		}
 
+		if (data.hnat_warn) {
+			addAlert(alerts, 'gl-warn', '提示：' + data.hnat_warn);
+		}
+
 		if (modeBadge) {
 			modeBadge.style.display = 'inline-block';
-			modeBadge.textContent = (data.mode === 'per_ip') ? '每 IP 独立限速' : '整机共享总限速';
+			if (data.mode === 'elastic') {
+				modeBadge.textContent = '弹性全局（游戏优先）';
+			} else if (data.mode === 'per_ip') {
+				modeBadge.textContent = '每 IP 独立限速';
+			} else {
+				modeBadge.textContent = '整机共享总限速';
+			}
 		}
 
 		if (schedBadge) {
@@ -662,10 +697,14 @@
 			}
 		}
 
-		if (data.mode === 'per_ip') {
+		if (data.mode === 'per_ip' || data.mode === 'elastic') {
 			meta.textContent = data.detected_lan ? ('（LAN：' + data.detected_lan + (data.detected_lan_ip ? ' / ' + data.detected_lan_ip : '') + '）') : '';
 			var sub = data.lan_cidr || '-';
-			if (data.router_ip) sub += '（已放行 ' + data.router_ip + '）';
+			if (data.mode === 'elastic' && data.qdisc_down && data.qdisc_down.indexOf('cake') === 0) {
+				sub += '（CAKE 双主机弹性均分）';
+			} else if (data.router_ip) {
+				sub += data.bypass_router_ip ? ('（已放行 ' + data.router_ip + '）') : '（未放行路由 IP）';
+			}
 			setText('gl-subnet', sub);
 		} else {
 			meta.textContent = data.detected_wan ? ('（默认出口：' + data.detected_wan + '）') : '';
@@ -677,14 +716,30 @@
 		setText('gl-iface', ifaceText);
 
 		var dlText = fmtRate(data.dl_kbit);
-		if (data.total_dl_kbit > 0) dlText += ' / 总 ' + fmtRate(data.total_dl_kbit);
+		if (data.mode === 'elastic' && data.cfg_reserve_pct) {
+			dlText += '（预留 ' + data.cfg_reserve_pct + '%）';
+		} else if (data.total_dl_kbit > 0) {
+			dlText += ' / 总 ' + fmtRate(data.total_dl_kbit);
+		}
 		if (data.qdisc_down) dlText += ' [' + data.qdisc_down + ']';
 		setText('gl-dl-cfg', dlText);
 
 		var ulText = fmtRate(data.ul_kbit);
-		if (data.total_ul_kbit > 0) ulText += ' / 总 ' + fmtRate(data.total_ul_kbit);
+		if (data.mode === 'elastic' && data.cfg_reserve_pct) {
+			ulText += '（预留 ' + data.cfg_reserve_pct + '%）';
+		} else if (data.total_ul_kbit > 0) {
+			ulText += ' / 总 ' + fmtRate(data.total_ul_kbit);
+		}
 		if (data.qdisc_up) ulText += ' [' + data.qdisc_up + ']';
 		setText('gl-ul-cfg', ulText);
+
+		if (data.active && data.mode === 'elastic') {
+			if (data.qdisc_down && data.qdisc_down.indexOf('cake') === 0) {
+				addAlert(alerts, 'gl-ok', '弹性全局已启用 CAKE 双主机隔离（dual-dsthost / dual-srchost）：单机可跑满总带宽，多机自动均分，稀疏游戏包自动优先出队。');
+			} else if (data.qdisc_down && data.qdisc_down.indexOf('elastic-htb') === 0) {
+				addAlert(alerts, 'gl-ok', '弹性全局已启用 HTB 游戏优先引擎：单机可借用全部总带宽，已标记“游戏优先”的 IP 走 prio 0 高优队列。');
+			}
+		}
 
 		if (data.active && data.dl_stats) {
 			setText('gl-dl-stat',
@@ -771,7 +826,7 @@
 		};
 	}
 
-	XHR.poll(2, URL_STATUS, null,
+	XHR.poll(3, URL_STATUS, null,
 		function(x, data) {
 			if (!paused && data && typeof data === 'object') {
 				render(data);

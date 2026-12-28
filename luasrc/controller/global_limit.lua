@@ -189,7 +189,7 @@ end
 
 local function collect_ip_stats(sys, kv)
 	local list = {}
-	if kv.active ~= "1" or kv.mode ~= "per_ip" then
+	if kv.active ~= "1" or (kv.mode ~= "per_ip" and kv.mode ~= "elastic") then
 		return list
 	end
 	local lan_cidr = kv.lan_cidr or ""
@@ -233,7 +233,12 @@ local function collect_ip_stats(sys, kv)
 		if a.dl_bytes ~= b.dl_bytes then
 			return a.dl_bytes > b.dl_bytes
 		end
-		return a.ip < b.ip
+		local function ip_num(ip)
+			local x1, x2, x3, x4 = (ip or ""):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+			if not x1 then return 0 end
+			return ((tonumber(x1) * 256 + tonumber(x2)) * 256 + tonumber(x3)) * 256 + tonumber(x4)
+		end
+		return ip_num(a.ip) < ip_num(b.ip)
 	end)
 	return list
 end
@@ -283,6 +288,10 @@ function action_status()
 		cfg_qdisc = kv.cfg_qdisc or "auto",
 		cfg_ipv6 = kv.cfg_ipv6 or "ignore",
 		cfg_leaf = kv.cfg_leaf or "none",
+		bypass_router_ip = (kv.bypass_router_ip ~= "0"),
+		cfg_elastic_engine = kv.cfg_elastic_engine or "auto",
+		cfg_reserve_pct = tonumber(kv.cfg_reserve_pct) or 92,
+		cfg_ack_filter = (kv.cfg_ack_filter ~= "0"),
 		sched_enabled = (kv.sched_enabled == "1"),
 		sched_start = kv.sched_start or "08:00",
 		sched_end = kv.sched_end or "23:00",
@@ -306,6 +315,7 @@ function action_status()
 		ul_stats = parse_stats(kv.ul_stats),
 		ip_stats = collect_ip_stats(sys, kv),
 		last_error = kv.last_error or "",
+		hnat_warn = kv.hnat_warn or "",
 		deps = {
 			has_tc = (kv.has_tc == "1"),
 			has_ifb = (kv.has_ifb == "1"),
@@ -342,7 +352,7 @@ function action_toggle()
 	local nxt = (cur == "1") and "0" or "1"
 	uci:set("global_limit", "main", "enabled", nxt)
 	uci:commit("global_limit")
-	sys.call("/etc/init.d/global_limit restart >/dev/null 2>&1")
+	sys.call("/etc/init.d/global_limit restart >/dev/null 2>&1 &")
 
 	write_json({ ok = true, enabled = (nxt == "1") })
 end
@@ -356,7 +366,7 @@ function action_reset_stats()
 		return
 	end
 
-	sys.call("/etc/init.d/global_limit restart >/dev/null 2>&1")
+	sys.call("/etc/init.d/global_limit restart >/dev/null 2>&1 &")
 	write_json({ ok = true })
 end
 
@@ -380,12 +390,13 @@ function action_quick_rule()
 		write_json({ ok = false, error = "invalid IP or MAC" }, 400)
 		return
 	end
-	if action ~= "whitelist" and action ~= "limit" and action ~= "delete" then
+	if action ~= "whitelist" and action ~= "game" and action ~= "limit" and action ~= "delete" then
 		write_json({ ok = false, error = "invalid action" }, 400)
 		return
 	end
 	if action == "limit" then
-		if not dl_val:match("^%d+%.?%d*$") or not ul_val:match("^%d+%.?%d*$") then
+		local dl_n, ul_n = tonumber(dl_val), tonumber(ul_val)
+		if not dl_n or not ul_n or dl_n < 0 or ul_n < 0 then
 			write_json({ ok = false, error = "invalid speed value" }, 400)
 			return
 		end
@@ -423,6 +434,6 @@ function action_quick_rule()
 	end
 
 	uci:commit("global_limit")
-	sys.call("/etc/init.d/global_limit restart >/dev/null 2>&1")
+	sys.call("/etc/init.d/global_limit restart >/dev/null 2>&1 &")
 	write_json({ ok = true })
 end
