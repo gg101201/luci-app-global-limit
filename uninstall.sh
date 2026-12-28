@@ -24,11 +24,16 @@ if [ "${1:-}" = "--purge" ]; then
 	rm -f /etc/config/global_limit
 fi
 
-echo "[3/3] 清理 ucitrack 与 LuCI 缓存..."
+echo "[3/3] 清理 ucitrack、定时任务与 LuCI 缓存..."
 uci -q batch <<-EOF >/dev/null 2>&1
 	delete ucitrack.@global_limit[-1]
 	commit ucitrack
 EOF
+if [ -f /etc/crontabs/root ] && grep -q '#global-limit-sched' /etc/crontabs/root 2>/dev/null; then
+	grep -v '#global-limit-sched' /etc/crontabs/root > /tmp/gl_cron.tmp 2>/dev/null || true
+	mv /tmp/gl_cron.tmp /etc/crontabs/root
+	/etc/init.d/cron restart >/dev/null 2>&1 || true
+fi
 rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/ 2>/dev/null || true
 
 echo "卸载完成！"

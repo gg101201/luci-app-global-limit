@@ -1,0 +1,49 @@
+name: Build and Release IPK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Build reproducible .ipk
+        run: python3 build_ipk.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-global-limit-ipk
+          path: dist/*.ipk
+
+      - name: Attach .ipk to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IPK_FILE=$(ls dist/*.ipk | head -n 1)
+          SHA=$(sha256sum "$IPK_FILE" | awk '{print $1}')
+          echo "Built $IPK_FILE (SHA256: $SHA)"
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "$IPK_FILE" --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" "$IPK_FILE" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

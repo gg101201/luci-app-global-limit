@@ -1,21 +1,41 @@
 #!/usr/bin/env python3
-"""Build a valid OpenWrt/ImmortalWrt opkg (.ipk) package without the OpenWrt SDK."""
+"""Build a reproducible OpenWrt/ImmortalWrt opkg (.ipk) package without the OpenWrt SDK."""
 
+import gzip
 import hashlib
 import io
+import os
 import pathlib
+import subprocess
 import tarfile
-import time
-import gzip
 
 PKG_NAME = "luci-app-global-limit"
-PKG_VERSION = "1.2.0-1"
+PKG_VERSION = "1.3.0-1"
 PKG_ARCH = "all"
 OUTPUT_NAME = f"{PKG_NAME}_{PKG_VERSION}_{PKG_ARCH}.ipk"
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 DIST_DIR = BASE_DIR / "dist"
-MTIME = int(time.time())
+
+
+def get_reproducible_mtime() -> int:
+    env_epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if env_epoch and env_epoch.isdigit():
+        return int(env_epoch)
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(BASE_DIR), "log", "-1", "--format=%ct"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        if out.isdigit():
+            return int(out)
+    except Exception:
+        pass
+    return 1735000000
+
+
+MTIME = get_reproducible_mtime()
 
 # (source_relative_path, target_path_in_ipk, mode)
 DATA_FILES = [
@@ -66,6 +86,11 @@ if [ "${1:-remove}" = "remove" ]; then
 		delete ucitrack.@global_limit[-1]
 		commit ucitrack
 	EOF
+	if [ -f /etc/crontabs/root ] && grep -q '#global-limit-sched' /etc/crontabs/root 2>/dev/null; then
+		grep -v '#global-limit-sched' /etc/crontabs/root > /tmp/gl_cron.tmp 2>/dev/null || true
+		mv /tmp/gl_cron.tmp /etc/crontabs/root
+		/etc/init.d/cron restart >/dev/null 2>&1 || true
+	fi
 fi
 rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/ 2>/dev/null || true
 exit 0
@@ -73,7 +98,7 @@ exit 0
 
 
 def make_tar_gz(entries):
-    """Create a POSIX ustar tar.gz in memory from a list of (arcname, bytes|None, mode)."""
+    """Create a deterministic POSIX ustar tar.gz in memory."""
     buf = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=MTIME) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tf:
@@ -134,7 +159,7 @@ def build_ipk():
         "Section: luci\n"
         f"Architecture: {PKG_ARCH}\n"
         f"Installed-Size: {installed_size}\n"
-        "Description: Simple global upload/download bandwidth limiter for OpenWrt/ImmortalWrt 21.02 (fw3 + tc + IFB), with MTK HWNAT runtime pause support.\n"
+        "Description: Per-IP and global bandwidth limiter for OpenWrt/ImmortalWrt 21.02 (fw3 + tc + IFB), with 2-tier total cap, IP/MAC rules, schedule, IPv6 cap, live per-IP speed monitor, and MTK HWNAT runtime pause support.\n"
     )
 
     control_entries = [
@@ -163,6 +188,7 @@ def build_ipk():
     sha256 = hashlib.sha256(ipk_bytes).hexdigest()
     print(f"Built: {out_path}")
     print(f"Size:  {len(ipk_bytes)} bytes (Installed-Size: {installed_size} bytes)")
+    print(f"MTIME: {MTIME}")
     print(f"SHA256: {sha256}")
 
 

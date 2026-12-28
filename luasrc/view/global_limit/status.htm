@@ -9,10 +9,48 @@
 	.gl-status-header {
 		display: flex;
 		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 8px 12px;
+		margin-bottom: 10px;
+	}
+	.gl-header-left {
+		display: flex;
+		align-items: center;
 		flex-wrap: wrap;
 		gap: 8px 10px;
-		margin-bottom: 10px;
 		font-weight: 600;
+	}
+	.gl-header-actions {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.gl-btn {
+		padding: 3px 10px;
+		border: 1px solid #cbd5e1;
+		border-radius: 3px;
+		background: #fff;
+		color: #1f2937;
+		font-size: 12px;
+		cursor: pointer;
+	}
+	.gl-btn:hover { background: #f1f5f9; }
+	.gl-btn-primary {
+		background: #2563eb;
+		border-color: #2563eb;
+		color: #fff;
+	}
+	.gl-btn-primary:hover { background: #1d4ed8; }
+	.gl-btn-danger {
+		color: #b91c1c;
+		border-color: #fca5a5;
+	}
+	.gl-btn-danger:hover { background: #fef2f2; }
+	.gl-btn-sm {
+		padding: 1px 6px;
+		font-size: 11px;
+		margin-right: 4px;
 	}
 	.gl-badge {
 		display: inline-block;
@@ -26,6 +64,17 @@
 	.gl-badge-off { background: #777; }
 	.gl-badge-err { background: #c0392b; }
 	.gl-badge-mode { background: #2563eb; }
+	.gl-badge-sched { background: #7c3aed; }
+	.gl-badge-rule {
+		display: inline-block;
+		padding: 1px 5px;
+		border-radius: 3px;
+		font-size: 11px;
+		margin-left: 4px;
+		color: #fff;
+	}
+	.gl-badge-wl { background: #059669; }
+	.gl-badge-lim { background: #d97706; }
 	.gl-grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -76,6 +125,8 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 6px;
 		margin-bottom: 8px;
 		font-size: 13px;
 		font-weight: 600;
@@ -101,6 +152,7 @@
 		text-align: left;
 		border-bottom: 1px solid #efefef;
 		white-space: nowrap;
+		vertical-align: middle;
 	}
 	.gl-ip-table th {
 		background: #f3f4f6;
@@ -109,6 +161,11 @@
 	}
 	.gl-ip-table tr:last-child td {
 		border-bottom: none;
+	}
+	.gl-ip-total-row td {
+		background: #f8fafc;
+		font-weight: 600;
+		border-top: 1px solid #d1d5db;
 	}
 	.gl-speed-dl {
 		font-weight: 600;
@@ -120,24 +177,47 @@
 	.gl-speed-ul {
 		color: #047857;
 	}
+	.gl-bar-bg {
+		margin-top: 2px;
+		width: 120px;
+		height: 4px;
+		background: #e5e7eb;
+		border-radius: 2px;
+		overflow: hidden;
+	}
+	.gl-bar-fill {
+		height: 100%;
+		background: #2563eb;
+		transition: width 0.3s ease;
+	}
+	.gl-bar-fill-cap {
+		background: #ea580c;
+	}
 	.gl-host {
 		color: #6b7280;
 		font-size: 11px;
-		margin-left: 4px;
+		display: block;
 	}
 	.gl-empty {
 		color: #666;
 		font-size: 12px;
-		padding: 6px 0;
+		padding: 8px 0;
 	}
 </style>
 
 <div class="cbi-section gl-status-box">
 	<div class="gl-status-header">
-		<span>运行状态</span>
-		<span id="gl-badge" class="gl-badge gl-badge-off">检测中...</span>
-		<span id="gl-mode-badge" class="gl-badge gl-badge-mode" style="display:none;"></span>
-		<span id="gl-meta" style="font-weight: normal; font-size: 12px; color: #666;"></span>
+		<div class="gl-header-left">
+			<span>运行状态</span>
+			<span id="gl-badge" class="gl-badge gl-badge-off">检测中...</span>
+			<span id="gl-mode-badge" class="gl-badge gl-badge-mode" style="display:none;"></span>
+			<span id="gl-sched-badge" class="gl-badge gl-badge-sched" style="display:none;"></span>
+			<span id="gl-meta" style="font-weight: normal; font-size: 12px; color: #666;"></span>
+		</div>
+		<div class="gl-header-actions">
+			<button type="button" id="gl-btn-toggle" class="gl-btn gl-btn-primary">切换启停</button>
+			<button type="button" id="gl-btn-reset" class="gl-btn">重置统计</button>
+		</div>
 	</div>
 	<div class="gl-grid">
 		<div>
@@ -149,11 +229,11 @@
 			<div class="gl-item-value" id="gl-subnet">-</div>
 		</div>
 		<div>
-			<div class="gl-item-label">下载上限</div>
+			<div class="gl-item-label">默认下载上限 / 总上限</div>
 			<div class="gl-item-value" id="gl-dl-cfg">-</div>
 		</div>
 		<div>
-			<div class="gl-item-label">上传上限</div>
+			<div class="gl-item-label">默认上传上限 / 总上限</div>
 			<div class="gl-item-value" id="gl-ul-cfg">-</div>
 		</div>
 		<div>
@@ -170,22 +250,26 @@
 	<div id="gl-ip-panel" class="gl-ip-panel" style="display:none;">
 		<div class="gl-ip-title">
 			<span>实时各 IP 速度</span>
-			<span class="gl-ip-sub" id="gl-ip-sub">每 2 秒自动刷新 · 按实时下载速度排序</span>
+			<div>
+				<span class="gl-ip-sub" id="gl-ip-sub" style="margin-right:8px;">每 2 秒自动刷新 · 按实时下载速度排序</span>
+				<button type="button" id="gl-btn-pause" class="gl-btn gl-btn-sm">暂停刷新</button>
+			</div>
 		</div>
 		<div class="gl-ip-wrap">
 			<table class="gl-ip-table">
 				<thead>
 					<tr>
-						<th>IP 地址 / 主机名</th>
+						<th>IP 地址 / 设备</th>
 						<th>实时下载速度</th>
 						<th>实时上传速度</th>
 						<th>累计下载</th>
 						<th>累计上传</th>
 						<th>下载丢包 / 超限</th>
+						<th>快捷操作</th>
 					</tr>
 				</thead>
 				<tbody id="gl-ip-tbody">
-					<tr><td colspan="6" class="gl-empty">采样中...</td></tr>
+					<tr><td colspan="7" class="gl-empty">采样中...</td></tr>
 				</tbody>
 			</table>
 		</div>
@@ -194,8 +278,16 @@
 
 <script type="text/javascript">//<![CDATA[
 (function() {
+	var URL_STATUS = '<%=luci.dispatcher.build_url("admin", "network", "global_limit", "status")%>';
+	var URL_TOGGLE = '<%=luci.dispatcher.build_url("admin", "network", "global_limit", "toggle")%>';
+	var URL_RESET = '<%=luci.dispatcher.build_url("admin", "network", "global_limit", "reset_stats")%>';
+	var URL_QUICK_RULE = '<%=luci.dispatcher.build_url("admin", "network", "global_limit", "quick_rule")%>';
+	var TOKEN = '<%=luci.dispatcher.context.authtoken or ""%>';
+
 	var prevTsMs = null;
 	var prevMap = {};
+	var paused = false;
+	var lastData = null;
 
 	function fmtBytes(b) {
 		b = Number(b) || 0;
@@ -248,6 +340,26 @@
 		while (el.firstChild) el.removeChild(el.firstChild);
 	}
 
+	function postAction(url, params, cb) {
+		var body = 'token=' + encodeURIComponent(TOKEN);
+		for (var k in params) {
+			if (Object.prototype.hasOwnProperty.call(params, k)) {
+				body += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+			}
+		}
+		var xhr = new XMLHttpRequest();
+		xhr.open('POST', url, true);
+		xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+		xhr.onreadystatechange = function() {
+			if (xhr.readyState === 4) {
+				prevTsMs = null;
+				prevMap = {};
+				if (cb) cb(xhr);
+			}
+		};
+		xhr.send(body);
+	}
+
 	function renderIpTable(data) {
 		var panel = document.getElementById('gl-ip-panel');
 		var tbody = document.getElementById('gl-ip-tbody');
@@ -265,10 +377,15 @@
 		var list = Array.isArray(data.ip_stats) ? data.ip_stats : [];
 		var ts = Number(data.ts_ms) || Date.now();
 		var dtSec = (prevTsMs !== null && ts > prevTsMs) ? ((ts - prevTsMs) / 1000) : null;
-		var dlCapBps = ((Number(data.dl_kbit) || 0) * 1000) / 8;
+		var defaultDlCapBps = ((Number(data.dl_kbit) || 0) * 1000) / 8;
+		var unitMultBps = (data.cfg_unit === 'mbs') ? 1000000 : 125000;
+		var unitLabel = (data.cfg_unit === 'mbs') ? 'MB/s' : 'Mbps';
 
 		var rows = [];
 		var nextMap = {};
+		var totalDlBps = 0, totalUlBps = 0, hasSpeed = false;
+		var sumDlB = 0, sumUlB = 0, sumDrop = 0, sumOver = 0;
+
 		for (var i = 0; i < list.length; i++) {
 			var item = list[i];
 			var dlB = Number(item.dl_bytes) || 0;
@@ -280,12 +397,32 @@
 			if (dtSec && dtSec > 0.2 && prev) {
 				dlBps = dlB >= prev.dl_bytes ? (dlB - prev.dl_bytes) / dtSec : 0;
 				ulBps = ulB >= prev.ul_bytes ? (ulB - prev.ul_bytes) / dtSec : 0;
+				totalDlBps += dlBps;
+				totalUlBps += ulBps;
+				hasSpeed = true;
+			}
+
+			sumDlB += dlB;
+			sumUlB += ulB;
+			sumDrop += Number(item.dl_dropped) || 0;
+			sumOver += Number(item.dl_overlimits) || 0;
+
+			var rowCapBps = defaultDlCapBps;
+			if (item.rule === 'whitelist') {
+				rowCapBps = 0;
+			} else if (item.rule === 'limit') {
+				rowCapBps = (Number(item.rule_dl) || 0) * unitMultBps;
 			}
 
 			nextMap[item.ip] = { dl_bytes: dlB, ul_bytes: ulB };
 			rows.push({
 				ip: item.ip,
 				host: item.host || '',
+				mac: item.mac || '',
+				rule: item.rule || 'default',
+				rule_dl: Number(item.rule_dl) || 0,
+				rule_ul: Number(item.rule_ul) || 0,
+				cap_bps: rowCapBps,
 				dl_bps: dlBps,
 				ul_bps: ulBps,
 				dl_bytes: dlB,
@@ -313,7 +450,7 @@
 		if (rows.length === 0) {
 			var trEmpty = document.createElement('tr');
 			var tdEmpty = document.createElement('td');
-			tdEmpty.colSpan = 6;
+			tdEmpty.colSpan = 7;
 			tdEmpty.className = 'gl-empty';
 			tdEmpty.textContent = '暂未捕获到局域网 IP 的转发流量';
 			trEmpty.appendChild(tdEmpty);
@@ -321,57 +458,171 @@
 			return;
 		}
 
+		// Summary total row
+		var trTot = document.createElement('tr');
+		trTot.className = 'gl-ip-total-row';
+		var tdTotLbl = document.createElement('td');
+		tdTotLbl.textContent = '合计（' + rows.length + ' 台）';
+		trTot.appendChild(tdTotLbl);
+		var tdTotDl = document.createElement('td');
+		tdTotDl.className = 'gl-speed-dl';
+		tdTotDl.textContent = hasSpeed ? fmtSpeed(totalDlBps) : '采样中...';
+		trTot.appendChild(tdTotDl);
+		var tdTotUl = document.createElement('td');
+		tdTotUl.className = 'gl-speed-ul';
+		tdTotUl.textContent = hasSpeed ? fmtSpeed(totalUlBps) : '采样中...';
+		trTot.appendChild(tdTotUl);
+		var tdTotDlB = document.createElement('td');
+		tdTotDlB.textContent = fmtBytes(sumDlB);
+		trTot.appendChild(tdTotDlB);
+		var tdTotUlB = document.createElement('td');
+		tdTotUlB.textContent = fmtBytes(sumUlB);
+		trTot.appendChild(tdTotUlB);
+		var tdTotSt = document.createElement('td');
+		tdTotSt.textContent = sumDrop + ' / ' + sumOver;
+		trTot.appendChild(tdTotSt);
+		var tdTotAct = document.createElement('td');
+		tdTotAct.textContent = '-';
+		trTot.appendChild(tdTotAct);
+		tbody.appendChild(trTot);
+
 		for (var j = 0; j < rows.length; j++) {
-			var r = rows[j];
-			var tr = document.createElement('tr');
+			(function(r) {
+				var tr = document.createElement('tr');
 
-			var tdIp = document.createElement('td');
-			tdIp.textContent = r.ip;
-			if (r.host) {
-				var sp = document.createElement('span');
-				sp.className = 'gl-host';
-				sp.textContent = '(' + r.host + ')';
-				tdIp.appendChild(sp);
-			}
-			tr.appendChild(tdIp);
+				var tdIp = document.createElement('td');
+				var ipSpan = document.createElement('span');
+				ipSpan.textContent = r.ip;
+				tdIp.appendChild(ipSpan);
 
-			var tdDl = document.createElement('td');
-			tdDl.className = 'gl-speed-dl';
-			if (dlCapBps > 0 && r.dl_bps !== null && r.dl_bps >= dlCapBps * 0.9) {
-				tdDl.className += ' gl-speed-cap';
-			}
-			tdDl.textContent = fmtSpeed(r.dl_bps);
-			tr.appendChild(tdDl);
+				if (r.rule === 'whitelist') {
+					var wlB = document.createElement('span');
+					wlB.className = 'gl-badge-rule gl-badge-wl';
+					wlB.textContent = '白名单';
+					tdIp.appendChild(wlB);
+				} else if (r.rule === 'limit') {
+					var limB = document.createElement('span');
+					limB.className = 'gl-badge-rule gl-badge-lim';
+					limB.textContent = r.rule_dl + '/' + r.rule_ul + ' ' + unitLabel;
+					tdIp.appendChild(limB);
+				}
 
-			var tdUl = document.createElement('td');
-			tdUl.className = 'gl-speed-ul';
-			tdUl.textContent = fmtSpeed(r.ul_bps);
-			tr.appendChild(tdUl);
+				if (r.host || r.mac) {
+					var metaSpan = document.createElement('span');
+					metaSpan.className = 'gl-host';
+					metaSpan.textContent = (r.host ? r.host : '') + (r.host && r.mac ? ' · ' : '') + (r.mac ? r.mac : '');
+					tdIp.appendChild(metaSpan);
+				}
+				tr.appendChild(tdIp);
 
-			var tdDlB = document.createElement('td');
-			tdDlB.textContent = fmtBytes(r.dl_bytes);
-			tr.appendChild(tdDlB);
+				var tdDl = document.createElement('td');
+				tdDl.className = 'gl-speed-dl';
+				var nearCap = (r.cap_bps > 0 && r.dl_bps !== null && r.dl_bps >= r.cap_bps * 0.9);
+				if (nearCap) tdDl.className += ' gl-speed-cap';
+				var dlTxt = document.createElement('div');
+				dlTxt.textContent = fmtSpeed(r.dl_bps);
+				tdDl.appendChild(dlTxt);
+				if (r.cap_bps > 0 && r.dl_bps !== null) {
+					var pct = Math.max(0, Math.min(100, Math.round((r.dl_bps / r.cap_bps) * 100)));
+					var barBg = document.createElement('div');
+					barBg.className = 'gl-bar-bg';
+					var barFill = document.createElement('div');
+					barFill.className = 'gl-bar-fill' + (nearCap ? ' gl-bar-fill-cap' : '');
+					barFill.style.width = pct + '%';
+					barBg.appendChild(barFill);
+					tdDl.appendChild(barBg);
+				}
+				tr.appendChild(tdDl);
 
-			var tdUlB = document.createElement('td');
-			tdUlB.textContent = fmtBytes(r.ul_bytes);
-			tr.appendChild(tdUlB);
+				var tdUl = document.createElement('td');
+				tdUl.className = 'gl-speed-ul';
+				tdUl.textContent = fmtSpeed(r.ul_bps);
+				tr.appendChild(tdUl);
 
-			var tdStat = document.createElement('td');
-			tdStat.textContent = r.dl_dropped + ' / ' + r.dl_overlimits;
-			tr.appendChild(tdStat);
+				var tdDlB = document.createElement('td');
+				tdDlB.textContent = fmtBytes(r.dl_bytes);
+				tr.appendChild(tdDlB);
 
-			tbody.appendChild(tr);
+				var tdUlB = document.createElement('td');
+				tdUlB.textContent = fmtBytes(r.ul_bytes);
+				tr.appendChild(tdUlB);
+
+				var tdStat = document.createElement('td');
+				tdStat.textContent = r.dl_dropped + ' / ' + r.dl_overlimits;
+				tr.appendChild(tdStat);
+
+				var tdAct = document.createElement('td');
+				if (r.rule === 'whitelist' || r.rule === 'limit') {
+					var btnDel = document.createElement('button');
+					btnDel.type = 'button';
+					btnDel.className = 'gl-btn gl-btn-sm gl-btn-danger';
+					btnDel.textContent = '恢复默认';
+					btnDel.onclick = function() {
+						postAction(URL_QUICK_RULE, { target: r.ip, action: 'delete' }, function() {
+							window.location.reload();
+						});
+					};
+					tdAct.appendChild(btnDel);
+				} else {
+					var btnWl = document.createElement('button');
+					btnWl.type = 'button';
+					btnWl.className = 'gl-btn gl-btn-sm';
+					btnWl.textContent = '放行';
+					btnWl.onclick = function() {
+						postAction(URL_QUICK_RULE, {
+							target: r.ip,
+							action: 'whitelist',
+							comment: r.host || ''
+						}, function() {
+							window.location.reload();
+						});
+					};
+					tdAct.appendChild(btnWl);
+
+					var btnLim = document.createElement('button');
+					btnLim.type = 'button';
+					btnLim.className = 'gl-btn gl-btn-sm';
+					btnLim.textContent = '限速';
+					btnLim.onclick = function() {
+						var dl = window.prompt('为 ' + r.ip + ' 设置独立下载上限（' + unitLabel + '，0 为不限速）：', '2');
+						if (dl === null) return;
+						var ul = window.prompt('为 ' + r.ip + ' 设置独立上传上限（' + unitLabel + '，0 为不限速）：', '2');
+						if (ul === null) return;
+						postAction(URL_QUICK_RULE, {
+							target: r.ip,
+							action: 'limit',
+							download: dl,
+							upload: ul,
+							comment: r.host || ''
+						}, function() {
+							window.location.reload();
+						});
+					};
+					tdAct.appendChild(btnLim);
+				}
+				tr.appendChild(tdAct);
+
+				tbody.appendChild(tr);
+			})(rows[j]);
 		}
 	}
 
 	function render(data) {
+		lastData = data;
 		var badge = document.getElementById('gl-badge');
 		var modeBadge = document.getElementById('gl-mode-badge');
+		var schedBadge = document.getElementById('gl-sched-badge');
+		var toggleBtn = document.getElementById('gl-btn-toggle');
 		var meta = document.getElementById('gl-meta');
 		var alerts = document.getElementById('gl-alerts');
 		if (!badge || !alerts) return;
 
 		clearEl(alerts);
+
+		if (toggleBtn) {
+			toggleBtn.textContent = data.enabled ? '暂停限速' : '启用限速';
+			toggleBtn.className = data.enabled ? 'gl-btn gl-btn-danger' : 'gl-btn gl-btn-primary';
+		}
 
 		if (data.last_error) {
 			badge.className = 'gl-badge gl-badge-err';
@@ -380,17 +631,21 @@
 		} else if (data.active) {
 			badge.className = 'gl-badge gl-badge-on';
 			badge.textContent = '运行中';
+		} else if (data.sched_paused) {
+			badge.className = 'gl-badge gl-badge-off';
+			badge.textContent = '定时放行中';
+			addAlert(alerts, 'gl-ok', '当前处于计划不限速时段，已临时放行并恢复 HWNAT。');
 		} else if (data.enabled && (Number(data.cfg_dl_mbps) || 0) <= 0 && (Number(data.cfg_ul_mbps) || 0) <= 0) {
 			badge.className = 'gl-badge gl-badge-off';
 			badge.textContent = '未限速';
-			addAlert(alerts, 'gl-warn', '已勾选启用，但下载与上传限速均为 0（不限速），未挂载限速规则。');
+			addAlert(alerts, 'gl-warn', '已勾选启用，但默认下载与上传限速均为 0；如仅配置了例外规则，请检查规则是否启用。');
 		} else if (data.enabled) {
 			badge.className = 'gl-badge gl-badge-off';
 			badge.textContent = '未运行';
 			addAlert(alerts, 'gl-warn', '配置已启用但服务尚未挂载。请确认点击的是“保存并应用”，或在 SSH 执行 /etc/init.d/global_limit restart 查看结果。');
 		} else {
 			badge.className = 'gl-badge gl-badge-off';
-			badge.textContent = '未运行';
+			badge.textContent = '已停用';
 		}
 
 		if (modeBadge) {
@@ -398,14 +653,23 @@
 			modeBadge.textContent = (data.mode === 'per_ip') ? '每 IP 独立限速' : '整机共享总限速';
 		}
 
+		if (schedBadge) {
+			if (data.sched_enabled) {
+				schedBadge.style.display = 'inline-block';
+				schedBadge.textContent = '计划 ' + data.sched_start + '-' + data.sched_end + (data.sched_action === 'unlimit' ? ' 放行' : ' 限速');
+			} else {
+				schedBadge.style.display = 'none';
+			}
+		}
+
 		if (data.mode === 'per_ip') {
-			meta.textContent = data.detected_lan ? ('（检测到 LAN：' + data.detected_lan + (data.detected_lan_ip ? ' / ' + data.detected_lan_ip : '') + '）') : '';
+			meta.textContent = data.detected_lan ? ('（LAN：' + data.detected_lan + (data.detected_lan_ip ? ' / ' + data.detected_lan_ip : '') + '）') : '';
 			var sub = data.lan_cidr || '-';
 			if (data.router_ip) sub += '（已放行 ' + data.router_ip + '）';
 			setText('gl-subnet', sub);
 		} else {
-			meta.textContent = data.detected_wan ? ('（检测到默认 WAN：' + data.detected_wan + '）') : '';
-			setText('gl-subnet', '整机共享 WAN 带宽');
+			meta.textContent = data.detected_wan ? ('（默认出口：' + data.detected_wan + '）') : '';
+			setText('gl-subnet', '整机共享出口带宽');
 		}
 
 		var ifaceText = data.iface || '-';
@@ -413,14 +677,16 @@
 		setText('gl-iface', ifaceText);
 
 		var dlText = fmtRate(data.dl_kbit);
-		if (data.dl_kbit > 0 && data.qdisc_down) dlText += ' [' + data.qdisc_down + ']';
+		if (data.total_dl_kbit > 0) dlText += ' / 总 ' + fmtRate(data.total_dl_kbit);
+		if (data.qdisc_down) dlText += ' [' + data.qdisc_down + ']';
 		setText('gl-dl-cfg', dlText);
 
 		var ulText = fmtRate(data.ul_kbit);
-		if (data.ul_kbit > 0 && data.qdisc_up) ulText += ' [' + data.qdisc_up + ']';
+		if (data.total_ul_kbit > 0) ulText += ' / 总 ' + fmtRate(data.total_ul_kbit);
+		if (data.qdisc_up) ulText += ' [' + data.qdisc_up + ']';
 		setText('gl-ul-cfg', ulText);
 
-		if (data.active && data.dl_kbit > 0 && data.dl_stats) {
+		if (data.active && data.dl_stats) {
 			setText('gl-dl-stat',
 				fmtBytes(data.dl_stats.bytes) + ' / ' +
 				data.dl_stats.dropped + ' / ' +
@@ -429,7 +695,7 @@
 			setText('gl-dl-stat', '-');
 		}
 
-		if (data.active && data.ul_kbit > 0 && data.ul_stats) {
+		if (data.active && data.ul_stats) {
 			setText('gl-ul-stat',
 				fmtBytes(data.ul_stats.bytes) + ' / ' +
 				data.ul_stats.dropped + ' / ' +
@@ -449,15 +715,19 @@
 			addAlert(alerts, 'gl-warn', '当前选择了 CAKE 算法，但未检测到 kmod-sched-cake。请执行 opkg install kmod-sched-cake，或切换为“自动选择 / HTB”。');
 		}
 
-		if (data.active && data.mode === 'per_ip') {
-			addAlert(alerts, 'gl-ok', '当前模式按 IPv4 地址独立限速：网段内每台设备各自最高不超过上述速度（内网互访与管理后台不受影响）。');
+		if (data.ipv6_global && data.cfg_mode === 'per_ip') {
+			if (data.cfg_ipv6 === 'cap') {
+				addAlert(alerts, 'gl-ok', '检测到公网 IPv6（' + data.ipv6_addr + '），已启用公网 IPv6 共享限速（放行内网 fe80:: / fd::）。');
+			} else {
+				addAlert(alerts, 'gl-warn', '检测到公网 IPv6（' + data.ipv6_addr + '），当前未限制 IPv6，设备可能通过 IPv6 绕过限速。可在“高级设置”中开启“对公网 IPv6 叠加共享限速”。');
+			}
 		}
 
 		var offload = data.offload || {};
 		if (offload.hnat_paused) {
-			addAlert(alerts, 'gl-ok', '已临时暂停 MTK HWNAT 以确保限速生效，停止限速后将自动恢复。');
+			addAlert(alerts, 'gl-ok', '已临时暂停 MTK HWNAT 以确保限速生效，停止限速或进入放行时段后将自动恢复。');
 		} else if (offload.hnat_active) {
-			addAlert(alerts, 'gl-warn', '检测到 MTK 硬件 NAT (HWNAT) 处于开启状态：硬件转发流量会绕过 tc 限速。建议勾选下方“运行时自动暂停 MTK HWNAT”。');
+			addAlert(alerts, 'gl-warn', '检测到 MTK 硬件 NAT (HWNAT) 处于开启状态：硬件转发流量会绕过 tc 限速。建议勾选“运行时自动暂停 MTK HWNAT”。');
 		}
 		if (offload.fw_hw_flow || offload.turbo_hw || offload.turbo_sfe) {
 			addAlert(alerts, 'gl-warn', '检测到防火墙硬件加速 / TurboACC（hw_flow 或 sfe_flow）已开启：如发现限速不生效，请先在防火墙或 TurboACC 中关闭对应加速。');
@@ -466,9 +736,44 @@
 		renderIpTable(data);
 	}
 
-	XHR.poll(2, '<%=luci.dispatcher.build_url("admin", "network", "global_limit", "status")%>', null,
+	var btnToggle = document.getElementById('gl-btn-toggle');
+	if (btnToggle) {
+		btnToggle.onclick = function() {
+			btnToggle.disabled = true;
+			postAction(URL_TOGGLE, {}, function() {
+				btnToggle.disabled = false;
+				window.location.reload();
+			});
+		};
+	}
+
+	var btnReset = document.getElementById('gl-btn-reset');
+	if (btnReset) {
+		btnReset.onclick = function() {
+			if (!window.confirm('重置统计会短暂重启限速规则（约 0.5 秒），确定继续？')) return;
+			btnReset.disabled = true;
+			postAction(URL_RESET, {}, function() {
+				btnReset.disabled = false;
+			});
+		};
+	}
+
+	var btnPause = document.getElementById('gl-btn-pause');
+	if (btnPause) {
+		btnPause.onclick = function() {
+			paused = !paused;
+			btnPause.textContent = paused ? '继续刷新' : '暂停刷新';
+			if (!paused && lastData) {
+				prevTsMs = null;
+				prevMap = {};
+				render(lastData);
+			}
+		};
+	}
+
+	XHR.poll(2, URL_STATUS, null,
 		function(x, data) {
-			if (data && typeof data === 'object') {
+			if (!paused && data && typeof data === 'object') {
 				render(data);
 			}
 		}
